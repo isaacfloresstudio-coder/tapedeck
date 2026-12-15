@@ -1,0 +1,3405 @@
+#include "MainComponent.h"
+#include "AboutPanel.h"
+#include "AbletonExport.h"
+#include "DawExport.h"
+#include "BleedRemoval.h"
+#include "Theme.h"
+#include "SettingsPanel.h"
+#include "ConsoleLookAndFeel.h"
+#include "FxPanel.h"
+#include <cmath>
+
+MainComponent::MainComponent()
+{
+    juce::LookAndFeel::setDefaultLookAndFeel(&ConsoleLookAndFeel::getInstance());
+
+    auto documents = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    recordingsFolder = documents.getChildFile("TapeDeck Recordings");
+    projectsFolder = documents.getChildFile("TapeDeck Projects"); // older, pre-library projects (made on demand)
+    libraryRoot = documents.getChildFile("TapeDeck Library");
+
+    juce::PropertiesFile::Options options;
+    options.applicationName = "TapeDeck";
+    options.filenameSuffix = ".settings";
+    options.folderName = "TapeDeck";
+    options.osxLibrarySubFolder = "Application Support";
+    appProperties.setStorageParameters(options);
+    autosaveFile = options.getDefaultFile().getSiblingFile("Autosave").getChildFile("autosave.dawproj");
+
+    if (Pixel::touchUi)
+    {
+        for (auto* b : {&menuButton, &undoButton, &redoButton})
+        {
+            b->setStackedLabel(true);
+            addAndMakeVisible(*b);
+        }
+        menuButton.setLabelText("MENU");
+        undoButton.setLabelText("UNDO");
+        redoButton.setLabelText("REDO");
+        menuButton.setColour(juce::TextButton::buttonOnColourId, Theme::goldLight);
+        menuButton.onClick = [this] { toggleTouchMenu(); };
+        undoButton.onClick = [this] { undo(); };
+        redoButton.onClick = [this] { redo(); };
+    }
+    else
+    {
+        addAndMakeVisible(menuBarComponent);
+    }
+
+    // Project name lives in the menu bar's right end; click to rename.
+    projectNameLabel.setText(projectName.toUpperCase(), juce::dontSendNotification);
+    projectNameLabel.setJustificationType(juce::Justification::centredRight);
+    projectNameLabel.setFont(Pixel::uiFont(11.0f));
+    projectNameLabel.setColour(juce::Label::textColourId, Theme::textOnWood);
+    projectNameLabel.setEditable(true, false, false);
+    projectNameLabel.setTooltip("Click to rename the project");
+    projectNameLabel.onTextChange = [this]
+    {
+        auto newName = projectNameLabel.getText().trim();
+        if (newName.isEmpty())
+        {
+            projectNameLabel.setText(projectName.toUpperCase(), juce::dontSendNotification);
+            return;
+        }
+
+        if (newName != projectName)
+        {
+            projectName = newName;
+            projectDirty = true;
+        }
+        projectNameLabel.setText(projectName.toUpperCase(), juce::dontSendNotification);
+        repaint();
+    };
+    addAndMakeVisible(projectNameLabel);
+
+    // Transport
+    rtzButton.setTooltip("Marker to bar 1 (Enter / Home)");
+    rtzButton.onClick = [this] { returnToStartClicked(); };
+    addAndMakeVisible(rtzButton);
+
+    playButton.setTooltip("Play from the marker / stop back at the marker (Space)");
+    playButton.onClick = [this]
+    {
+        if (engine.isPlaying())
+            pauseClicked();
+        else
+            playClicked();
+    };
+    addAndMakeVisible(playButton);
+
+    stopButton.setTooltip("Stop and return to the marker (Esc)");
+    stopButton.onClick = [this] { stopClicked(); };
+    addAndMakeVisible(stopButton);
+
+    recordButton.setTooltip("Record armed tracks (R)");
+    recordButton.setLabelText("REC");
+    recordButton.setColour(juce::TextButton::buttonColourId, Theme::recDark);
+    recordButton.setColour(juce::TextButton::buttonOnColourId, Theme::rec);
+    recordButton.onClick = [this] { recordClicked(); };
+    addAndMakeVisible(recordButton);
+
+    // Musical-time fields
+    auto& mt = engine.getMusicalTime();
+
+    auto setupCaption = [this](juce::Label& label)
+    {
+        label.setJustificationType(juce::Justification::centredLeft);
+        label.setFont(Pixel::uiFont(9.0f));
+        label.setColour(juce::Label::textColourId, Theme::goldPale);
+        label.setInterceptsMouseClicks(false, false);
+        addAndMakeVisible(label);
+    };
+
+    auto setupField = [this](juce::TextEditor& editor, const juce::String& allowed, int maxChars,
+                             juce::TextInputTarget::VirtualKeyboardType keypad)
+    {
+        editor.setJustification(juce::Justification::centred);
+        Pixel::numberField(editor, Pixel::displayFont(8.0f), keypad);
+        editor.setInputRestrictions(maxChars, allowed);
+        editor.onReturnKey = [this] { applyMusicalTimeSettings(); };
+        editor.onFocusLost = [this] { applyMusicalTimeSettings(); };
+        addAndMakeVisible(editor);
+    };
+
+    setupCaption(tempoLabel);
+    setupField(tempoEditor, "0123456789.", 6, juce::TextInputTarget::decimalKeyboard);
+    tempoEditor.setText(juce::String(mt.tempoBpm, 1), juce::dontSendNotification);
+    tempoEditor.setTooltip("Tempo (BPM)");
+
+    tapTempoButton.setTooltip("Tap in time to set the tempo");
+    tapTempoButton.onClick = [this] { tapTempoClicked(); };
+    addAndMakeVisible(tapTempoButton);
+
+    setupCaption(timeSigLabel);
+    setupField(timeSigEditor, "0123456789/", 6, juce::TextInputTarget::phoneNumberKeyboard); // digits + "/"
+    timeSigEditor.setText(juce::String(mt.beatsPerMeasure) + "/" + juce::String(mt.beatUnit), juce::dontSendNotification);
+    timeSigEditor.setTooltip("Time signature, e.g. 4/4");
+
+    setupCaption(lengthLabel);
+    setupField(lengthEditor, "0123456789", 5, juce::TextInputTarget::numericKeyboard);
+    lengthEditor.setText(juce::String(mt.songLengthMeasures), juce::dontSendNotification);
+    lengthEditor.setTooltip("Song length (bars)");
+
+    setupCaption(clickLabel);
+    clickButton.setClickingTogglesState(true);
+    clickButton.setTooltip("Metronome click (C)");
+    clickButton.onClick = [this] { clickToggled(); };
+    addAndMakeVisible(clickButton);
+
+    setupCaption(countInLabel);
+    countInCombo.addItem("OFF", 1);
+    countInCombo.addItem("1 BAR", 2);
+    countInCombo.addItem("2 BARS", 3);
+    countInCombo.setSelectedId(1, juce::dontSendNotification);
+    countInCombo.setTooltip("Count-in before recording starts");
+    addAndMakeVisible(countInCombo);
+
+    monitorButton.setClickingTogglesState(true);
+    monitorButton.setColour(juce::TextButton::buttonOnColourId, Theme::meterOk);
+    monitorButton.setColour(juce::TextButton::textColourOnId, Theme::ink);
+    monitorButton.setTooltip("Hear armed tracks' inputs through the mixer (I) - use headphones");
+    monitorButton.onClick = [this] { setMonitoring(monitorButton.getToggleState()); };
+    addAndMakeVisible(monitorButton);
+
+    // Drawer bar
+    mixerButton.setClickingTogglesState(true);
+    mixerButton.setTooltip("Show the mixer (Tab)");
+    mixerButton.onClick = [this] { setMixerOpen(mixerButton.getToggleState()); };
+    addAndMakeVisible(mixerButton);
+
+    loopButton.setClickingTogglesState(true);
+    loopButton.setColour(juce::TextButton::buttonOnColourId, Theme::goldLight);
+    loopButton.setColour(juce::TextButton::textColourOnId, Theme::ink);
+    loopButton.setTooltip("Loop playback over the range dragged on the ruler (L)");
+    loopButton.onClick = [this] { setLoopEnabled(loopButton.getToggleState()); };
+    addAndMakeVisible(loopButton);
+
+    takesButton.setClickingTogglesState(true);
+    takesButton.setColour(juce::TextButton::buttonOnColourId, Theme::recHot);
+    takesButton.setColour(juce::TextButton::textColourOnId, Theme::paperLight);
+    takesButton.setTooltip("Take mode (T): Record loops - record N bars, rest M bars, repeat until Stop. "
+                           "Every pass becomes a take you can switch on the clip.");
+    takesButton.onClick = [this] { setTakeMode(takesButton.getToggleState(), engine.getTakeRecBars(), engine.getTakeRestBars()); };
+    addAndMakeVisible(takesButton);
+
+    recMinusButton.onClick = [this] { setTakeMode(engine.isTakeModeEnabled(), engine.getTakeRecBars() - 1, engine.getTakeRestBars()); };
+    recPlusButton.onClick = [this] { setTakeMode(engine.isTakeModeEnabled(), engine.getTakeRecBars() + 1, engine.getTakeRestBars()); };
+    restMinusButton.onClick = [this] { setTakeMode(engine.isTakeModeEnabled(), engine.getTakeRecBars(), engine.getTakeRestBars() - 1); };
+    restPlusButton.onClick = [this] { setTakeMode(engine.isTakeModeEnabled(), engine.getTakeRecBars(), engine.getTakeRestBars() + 1); };
+    recMinusButton.setTooltip("Fewer bars per take");
+    recPlusButton.setTooltip("More bars per take");
+    restMinusButton.setTooltip("Fewer rest bars between takes");
+    restPlusButton.setTooltip("More rest bars between takes");
+    for (auto* b : {&recMinusButton, &recPlusButton, &restMinusButton, &restPlusButton})
+        addAndMakeVisible(*b);
+    refreshRecordingOptions();
+
+    exportButton.setTooltip("Render a WAV mixdown (Ctrl+E)");
+    exportButton.onClick = [this] { exportClicked(); };
+    addAndMakeVisible(exportButton);
+
+    // Track header column
+    zoomOutButton.setTooltip("Zoom out (Ctrl+-)");
+    zoomOutButton.onClick = [this] { timeline.zoomOut(); };
+    headerHolder.addAndMakeVisible(tracksStrip);
+    tracksStrip.addAndMakeVisible(zoomOutButton);
+    zoomInButton.setTooltip("Zoom in (Ctrl+=)");
+    zoomInButton.onClick = [this] { timeline.zoomIn(); };
+    tracksStrip.addAndMakeVisible(zoomInButton);
+    addTrackButton.onClick = [this] { addTrackClicked(); };
+    headerHolder.addAndMakeVisible(addTrackButton);
+
+    headerViewport.setViewedComponent(&headerHolder, false);
+    headerViewport.setScrollBarsShown(false, false, true, false);
+    // Swipe the header column to scroll tracks (sliders/inputs opt out, see TrackComponent):
+    // phones with any drag; desktop with a finger or pen (a Windows tablet), not the mouse.
+    headerViewport.setScrollOnDragMode(Pixel::touchUi ? juce::Viewport::ScrollOnDragMode::all
+                                                      : juce::Viewport::ScrollOnDragMode::nonHover);
+    headerViewport.onVisibleAreaChanged = [this](const juce::Rectangle<int>& area)
+    {
+        pinStrips(area.getY());
+        if (syncingScroll)
+            return;
+        syncingScroll = true;
+        timelineViewport.setViewPosition(timelineViewport.getViewPositionX(), area.getY());
+        syncingScroll = false;
+    };
+    addAndMakeVisible(headerViewport);
+
+    timelineViewport.setViewedComponent(&timeline, false);
+    timelineViewport.setScrollBarsShown(true, true);
+    if (Pixel::touchUi)
+        timelineViewport.setScrollBarThickness(16); // a finger can grab it
+    timelineViewport.onVisibleAreaChanged = [this](const juce::Rectangle<int>& area)
+    {
+        pinStrips(area.getY());
+        if (syncingScroll)
+            return;
+        syncingScroll = true;
+        headerViewport.setViewPosition(0, area.getY());
+        syncingScroll = false;
+    };
+    addAndMakeVisible(timelineViewport);
+
+    timeline.onBeforeClipEdit = [this] { pushUndoSnapshot(); };
+    timeline.onCopyRangeRequested = [this](int trackIndex, double fromSeconds, double toSeconds)
+    {
+        const auto& musicalTime = engine.getMusicalTime();
+        copyRangeFromTrack(trackIndex, fromSeconds, toSeconds,
+                           musicalTime.formatPosition(fromSeconds) + "-" + musicalTime.formatPosition(toSeconds));
+    };
+    timeline.onPasteRequested = [this](int trackIndex) { pasteOntoTrack(trackIndex); };
+    timeline.onLoopFillRequested = [this](int trackIndex) { loopFillOntoTrack(trackIndex); };
+    timeline.onLoopFillVaryRequested = [this](int trackIndex) { loopFillOntoTrack(trackIndex, true); };
+    timeline.onCopySelection = [this] { copySelection(); };
+    timeline.onPasteSelection = [this] { pasteSelection(); };
+    timeline.onDeleteSelection = [this] { deleteSelection(); };
+    timeline.onDeleteWholeClip = [this] { deleteSelection(true); };
+    timeline.hasClipboardForContextMenu = [this] { return hasClipboard; };
+    timeline.getPasteSnapToMeasure = [this] { return pasteSnapToMeasure; };
+    timeline.setPasteSnapToMeasure = [this](bool snapToMeasure) { pasteSnapToMeasure = snapToMeasure; };
+    timeline.onFilesDropped = [this](const juce::StringArray& filePaths, int trackIndex, double atSeconds)
+    {
+        importFilesOntoTrack(filePaths, trackIndex, atSeconds);
+    };
+
+    // Mixer drawer (hidden until opened)
+    mixerViewport.setViewedComponent(&mixerHolder, false);
+    mixerViewport.setScrollBarsShown(false, true);
+    mixerDrawer.addAndMakeVisible(mixerViewport);
+    mixerDrawer.addAndMakeVisible(masterMixerComponent);
+    addChildComponent(mixerDrawer);
+
+    setSize(1280, 720);
+
+    // Seed with a full set of tracks so there's something to record into right away.
+    for (int i = 0; i < defaultTrackCount; ++i)
+        engine.addTrack("Track " + juce::String(++trackCounter));
+    rebuildTrackList();
+
+    loadSettings();
+    persistedState = currentStateJson();
+
+    startTimerHz(30);
+
+    setWantsKeyboardFocus(true);
+    grabKeyboardFocus();
+    juce::Desktop::getInstance().addFocusChangeListener(this);
+
+    // Offer to recover a session that crashed or was closed unsaved (after any --ui-* flags have
+    // been applied, so test runs can opt out).
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+    juce::Timer::callAfterDelay(Pixel::touchUi ? 1500 : 600, [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->offerRecovery();
+    });
+}
+
+MainComponent::~MainComponent()
+{
+    juce::Desktop::getInstance().removeFocusChangeListener(this);
+    closeFx();
+
+    // Block until any in-flight export finishes (or the timeout elapses) before member
+    // destruction begins, since the export job accesses `engine` from a background thread.
+    exportThreadPool.removeAllJobs(true, 10000);
+
+    engine.stopRecording();
+    engine.stopPlayback();
+
+    if (!uiTestMode)
+    {
+        // Unsaved work is kept as the autosave (offered back on next launch); otherwise clear it.
+        if (currentStateJson() != persistedState)
+            autosaveTick(true);
+        else
+            autosaveFile.deleteFile();
+        saveSettings();
+    }
+}
+
+juce::String MainComponent::currentStateJson()
+{
+    return juce::JSON::toString(Project::captureState(engine, trackCounter, projectName), true);
+}
+
+void MainComponent::markPersisted()
+{
+    projectDirty = false;
+    persistedState = autosavedState = currentStateJson();
+    if (!uiTestMode)
+        autosaveFile.deleteFile();
+}
+
+void MainComponent::autosaveTick(bool force)
+{
+    if (uiTestMode || engine.isRecording())
+        return;
+    if (!force && ++autosaveTicks < 30 * 30) // every 30 s (30 Hz timer)
+        return;
+    autosaveTicks = 0;
+
+    const auto state = currentStateJson();
+    if (state == persistedState || state == autosavedState)
+        return;
+
+    autosaveFile.getParentDirectory().createDirectory();
+    if (Project::save(engine, trackCounter, projectName, autosaveFile))
+        autosavedState = state;
+    if (auto* s = appProperties.getUserSettings())
+    {
+        s->setValue("autosaveSong", currentSongFile.getFullPathName());
+        s->setValue("autosaveSongTitle", currentSongTitle);
+    }
+    saveSettings();
+}
+
+void MainComponent::offerRecovery()
+{
+    if (uiTestMode || !autosaveFile.existsAsFile())
+        return;
+
+    // Android: an AlertWindow raised before the full-screen activity window is up is never shown
+    // (the autosave was kept but the prompt was lost), so mobile waits 1.5 s and until we're on
+    // screen. (The peer never reports focus on Android, so don't wait for that.)
+    if (Pixel::touchUi && (!isShowing() || getPeer() == nullptr) && recoveryAttempts++ < 40)
+    {
+        juce::Component::SafePointer<MainComponent> safeThis(this);
+        juce::Timer::callAfterDelay(250, [safeThis] { if (safeThis != nullptr) safeThis->offerRecovery(); });
+        return;
+    }
+
+    const auto when = autosaveFile.getLastModificationTime().formatted("%d %b %H:%M");
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::NoIcon, "Recover unsaved work?",
+        "TapeDeck closed with unsaved changes (autosaved " + when + ").\nRecover them?", "Recover", "Discard", this,
+        juce::ModalCallbackFunction::create([safeThis](int result)
+        {
+            if (safeThis == nullptr)
+                return;
+            if (result == 1)
+            {
+                const auto saved = safeThis->autosaveFile;
+                safeThis->loadProjectFile(saved);
+                // Back into the library song it belonged to (saves go there again).
+                if (auto* s = safeThis->appProperties.getUserSettings())
+                {
+                    const juce::File song(s->getValue("autosaveSong"));
+                    if (song != juce::File() && song.getParentDirectory().isDirectory())
+                    {
+                        safeThis->currentSongFile = song;
+                        safeThis->currentSongTitle = s->getValue("autosaveSongTitle", safeThis->projectName);
+                        safeThis->recordingsFolder = song.getSiblingFile("audio");
+                        safeThis->projectName = safeThis->currentSongTitle;
+                        safeThis->projectNameLabel.setText(safeThis->projectName.toUpperCase(), juce::dontSendNotification);
+                    }
+                }
+                safeThis->hideLibrary();
+                // Still unsaved: keep autosaving (and keep it on quit) until a real save.
+                safeThis->persistedState = {};
+                safeThis->autosavedState = {};
+                safeThis->autosaveTick(true);
+                safeThis->projectDirty = true;
+                safeThis->setStatus("Recovered unsaved work - save it to keep it");
+                safeThis->repaint();
+            }
+            else
+            {
+                safeThis->autosaveFile.deleteFile();
+            }
+        }));
+}
+
+void MainComponent::loadSettings()
+{
+    auto* s = appProperties.getUserSettings();
+    if (s == nullptr)
+        return;
+
+   #if !(JUCE_ANDROID || JUCE_IOS)
+    savedDeviceState = s->getXmlValue("audioDevice"); // opened once, after the window is up
+    // A library folder picked with CHANGE... in the library footer.
+    if (const auto folder = s->getValue("libraryFolder"); folder.isNotEmpty() && juce::File::isAbsolutePath(folder))
+        libraryRoot = juce::File(folder);
+   #endif
+    engine.setRecordingOffsetMs(s->getDoubleValue("recordingOffsetMs", 0.0));
+    setTakeMode(s->getBoolValue("takeMode", false), s->getIntValue("takeRecBars", 2), s->getIntValue("takeRestBars", 1));
+    countInCombo.setSelectedId(juce::jlimit(1, countInCombo.getNumItems(), s->getIntValue("countIn", 1)), juce::dontSendNotification);
+   #if !(JUCE_ANDROID || JUCE_IOS)
+    if (s->getBoolValue("lyricsOpen", false))
+        juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->setLyricsOpen(true); });
+   #endif
+    engine.setClickLevel((float) s->getDoubleValue("clickLevel", 0.6));
+    clickButton.setToggleState(s->getBoolValue("click", false), juce::dontSendNotification);
+    clickToggled();
+}
+
+void MainComponent::saveSettings()
+{
+    auto* s = appProperties.getUserSettings();
+    if (s == nullptr || uiTestMode)
+        return;
+
+    if (auto xml = engine.isDeviceOpen() ? engine.getDeviceManager().createStateXml() : nullptr)
+        s->setValue("audioDevice", xml.get());
+    s->setValue("recordingOffsetMs", engine.getRecordingOffsetMs());
+    s->setValue("takeMode", engine.isTakeModeEnabled());
+    s->setValue("takeRecBars", engine.getTakeRecBars());
+    s->setValue("takeRestBars", engine.getTakeRestBars());
+    s->setValue("countIn", countInCombo.getSelectedId());
+    s->setValue("click", clickButton.getToggleState());
+    s->setValue("clickLevel", engine.getClickLevel());
+    s->setValue("libraryFolder", libraryRoot.getFullPathName());
+    s->saveIfNeeded();
+}
+
+void MainComponent::paint(juce::Graphics& g)
+{
+    g.fillAll(Theme::woodDark);
+    paintDeck(g);
+
+    // Drawer bar
+    Pixel::frame(g, drawerBarBounds.withTrimmedTop(-Pixel::line), Theme::wood);
+
+    // Take-mode steppers: "REC BARS [-] 2 [+]  REST [-] 1 [+]" - the value boxes are little LCDs.
+    {
+        const bool on = engine.isTakeModeEnabled();
+        g.setFont(Pixel::uiFont(9.0f));
+        g.setColour(on ? Theme::goldPale : Theme::goldPale.withAlpha(0.5f));
+        g.drawText("REC BARS", recLabelBounds, juce::Justification::centredRight, false);
+        g.drawText("REST", restLabelBounds, juce::Justification::centredRight, false);
+        for (auto [box, value] : {std::pair{recValueBounds, engine.getTakeRecBars()}, std::pair{restValueBounds, engine.getTakeRestBars()}})
+        {
+            Pixel::box(g, box, Theme::hud);
+            g.setColour(on ? Theme::goldLight : Theme::hudLabel);
+            g.setFont(Pixel::displayFont(8.0f));
+            g.drawText(juce::String(value), box, juce::Justification::centred, false);
+        }
+    }
+
+    paintStatusBar(g);
+
+    // Unsaved-changes marker next to the project name in the menu bar.
+    if (projectDirty)
+        Pixel::box(g, {Pixel::touchUi ? projectNameLabel.getX() + juce::GlyphArrangement::getStringWidthInt(projectNameLabel.getFont(), projectNameLabel.getText()) + 8
+                                       : projectNameLabel.getRight() + 4,
+                        projectNameLabel.getBounds().getCentreY() - 4, 8, 8}, Theme::goldLight);
+}
+
+void MainComponent::paintDeck(juce::Graphics& g)
+{
+    // Deck panel
+    g.setColour(Theme::wood);
+    g.fillRect(deckBounds);
+    g.setColour(Theme::bevelLight(Theme::wood));
+    g.fillRect(deckBounds.getX(), deckBounds.getY(), deckBounds.getWidth(), Pixel::line);
+    g.setColour(Theme::bevelDark(Theme::wood));
+    g.fillRect(deckBounds.getX(), deckBounds.getBottom() - 6, deckBounds.getWidth(), 4);
+    g.setColour(Theme::ink);
+    g.fillRect(deckBounds.getX(), deckBounds.getBottom() - Pixel::line, deckBounds.getWidth(), Pixel::line);
+
+    // Cassette logo (same 32x20 drawing as the mockup / app icon, at 2x) + wordmark.
+    // Touch: MENU / UNDO / REDO buttons sit there instead.
+    if (!Pixel::touchUi)
+    {
+        const int s2 = 2, lx = logoBounds.getX(), ly = logoBounds.getY();
+        auto px = [&](int x, int y, int w, int h, juce::Colour c) { g.setColour(c); g.fillRect(lx + x * s2, ly + y * s2, w * s2, h * s2); };
+        px(0, 0, 32, 20, Theme::ink);
+        px(1, 1, 30, 18, Theme::gold);
+        px(1, 1, 30, 2, Theme::goldLight);
+        px(4, 5, 24, 8, Theme::ink);
+        px(5, 6, 22, 6, Theme::hud);
+        px(7, 7, 4, 4, Theme::paperLight);  px(8, 8, 2, 2, Theme::ink);
+        px(21, 7, 4, 4, Theme::paperLight); px(22, 8, 2, 2, Theme::ink);
+        px(12, 8, 8, 2, Theme::inkMuted);
+        px(8, 15, 16, 4, Theme::wood);
+        px(9, 16, 2, 2, Theme::ink);        px(21, 16, 2, 2, Theme::ink);
+    }
+
+    if (!Pixel::touchUi)
+    {
+        g.setColour(Theme::ink);
+        g.setFont(Pixel::displayFont(16.0f));
+        const int wx = deckBounds.getX() + 92, wy = deckBounds.getY() + 22;
+        g.drawText("TAPE", wx + 2, wy + 2, 120, 18, juce::Justification::centredLeft, false);
+        g.drawText("DECK", wx + 2, wy + 28, 120, 18, juce::Justification::centredLeft, false);
+        g.setColour(Theme::goldLight);
+        g.drawText("TAPE", wx, wy, 120, 18, juce::Justification::centredLeft, false);
+        g.drawText("DECK", wx, wy + 26, 120, 18, juce::Justification::centredLeft, false);
+    }
+
+    g.setColour(Theme::goldPale);
+    g.setFont(Pixel::uiFont(9.0f));
+    if (!Pixel::touchUi) // touch: the project name sits on this line
+        g.drawText("TRANSPORT", rtzButton.getX(), deckBounds.getY() + 6, 120, 12, juce::Justification::centredLeft, false);
+    g.drawText("MASTER", masterMeterBounds.getX(), deckBounds.getY() + 6, 80, 12, juce::Justification::centredLeft, false);
+
+    // Tape-counter LCD: bar.beat.tick, clock time, REC tag, song length.
+    Pixel::box(g, lcdBounds, Theme::hud);
+    g.setColour(Theme::selectedBorder);
+    g.drawRect(lcdBounds.reduced(Pixel::line), Pixel::line);
+
+    const auto& mt = engine.getMusicalTime();
+    const double seconds = engine.getPlayheadSeconds();
+    const auto pos = mt.secondsToPosition(seconds);
+    const auto counter = juce::String(pos.measure).paddedLeft('0', 3) + "." + juce::String(pos.beat) + "." + juce::String(pos.tick);
+    const double absSeconds = std::abs(seconds);
+    const auto clock = juce::String(seconds < 0.0 ? "-" : "") + juce::String((int) (absSeconds / 60.0)).paddedLeft('0', 2) + ":"
+                       + juce::String(std::fmod(absSeconds, 60.0), 3).paddedLeft('0', 6);
+
+    auto inner = lcdBounds.reduced(14, 8);
+    g.setColour(Theme::hudLabel);
+    g.setFont(Pixel::uiFont(9.0f));
+    g.drawText("BAR . BEAT . TICK", inner.getX(), inner.getY(), 100, 12, juce::Justification::centredLeft, false);
+    if (lcdBounds.getWidth() >= 270) // narrow LCD: LEN is still in the LEN box next to it
+        g.drawText("LEN " + juce::String(mt.songLengthMeasures) + " BARS", inner.getRight() - 120, inner.getBottom() - 12, 120, 12,
+                   juce::Justification::centredRight, false);
+
+    g.setFont(Pixel::displayFont(24.0f));
+    g.setColour(juce::Colour(0xff10121c));
+    g.drawText(counter, inner.getX() + 2, inner.getY() + 18, 260, 26, juce::Justification::centredLeft, false);
+    g.setColour(Theme::goldLight);
+    g.drawText(counter, inner.getX(), inner.getY() + 16, 260, 26, juce::Justification::centredLeft, false);
+
+    g.setFont(Pixel::displayFont(8.0f));
+    g.setColour(Theme::goldPale);
+    g.drawText(clock, inner.getX(), inner.getBottom() - 10, 120, 10, juce::Justification::centredLeft, false);
+
+    // Top-right tag: take-mode state, REC (blinking), or LOOP.
+    const auto takeStatus = engine.getTakeStatus();
+    const bool blinkOn = (juce::Time::getMillisecondCounter() / 500) % 2 == 0;
+    auto tag = juce::Rectangle<int>(inner.getRight() - 96, inner.getY() + 2, 96, 10);
+    if (takeStatus.active)
+    {
+        if (takeStatus.recording)
+        {
+            g.setColour(Theme::recHot);
+            g.drawText("TAKE " + juce::String(takeStatus.takeNumber) + " REC", tag.withTrimmedRight(14), juce::Justification::centredRight, false);
+            if (blinkOn)
+                Pixel::box(g, {tag.getRight() - 8, tag.getY(), 8, 8}, Theme::recHot, Theme::recHot, 1);
+        }
+        else
+        {
+            g.setColour(Theme::goldLight);
+            g.drawText((takeStatus.takeNumber == 1 ? "COUNT-IN " : "REST ") + juce::String(takeStatus.beatsUntilNextTake),
+                       tag, juce::Justification::centredRight, false);
+        }
+    }
+    else if (engine.isRecording())
+    {
+        if (blinkOn)
+        {
+            g.setColour(Theme::recHot);
+            g.drawText("REC", tag.withTrimmedRight(20), juce::Justification::centredRight, false);
+            Pixel::box(g, {tag.getRight() - 8, tag.getY(), 8, 8}, Theme::recHot, Theme::recHot, 1);
+        }
+    }
+    else if (engine.isLoopEnabled())
+    {
+        g.setColour(Theme::goldLight);
+        g.drawText("LOOP", tag, juce::Justification::centredRight, false);
+    }
+
+    // Master meter: L / R bars.
+    auto mm = masterMeterBounds;
+    Pixel::meter(g, mm.removeFromTop(16), masterMeterBallistics[0].position, false);
+    mm.removeFromTop(2);
+    Pixel::meter(g, mm.removeFromTop(16), masterMeterBallistics[1].position, false);
+    const float peakPos = juce::jmax(masterMeterBallistics[0].position, masterMeterBallistics[1].position);
+    const float peakDb = MeterBallistics::minDb + peakPos * (MeterBallistics::maxDb - MeterBallistics::minDb);
+    g.setColour(peakDb > -0.1f ? Theme::recHot : Theme::goldPale);
+    g.setFont(Pixel::uiFont(9.0f));
+    g.drawText(peakPos <= 0.0f ? "-INF DB" : juce::String(peakDb, 1) + " DB", masterMeterBounds.getX(), masterMeterBounds.getBottom() - 12,
+               masterMeterBounds.getWidth(), 12, juce::Justification::centredRight, false);
+    g.setColour(Theme::goldPale);
+    g.setFont(Pixel::uiFont(9.0f));
+    g.drawText("L / R", masterMeterBounds.getX(), masterMeterBounds.getBottom() - 12, 80, 12, juce::Justification::centredLeft, false);
+}
+
+juce::String MainComponent::deviceSummary() const
+{
+    auto* device = const_cast<AudioEngine&>(engine).getDeviceManager().getCurrentAudioDevice();
+    if (device == nullptr)
+        return "NO AUDIO DEVICE";
+
+    const double sr = device->getCurrentSampleRate();
+    const int block = device->getCurrentBufferSizeSamples();
+    const double latencyMs = 1000.0 * engine.getRecordingLatencySeconds();
+    return juce::String(sr / 1000.0, sr == std::floor(sr / 1000.0) * 1000.0 ? 0 : 1) + " KHZ  -  " + juce::String(block)
+           + " SMP  -  LATENCY " + juce::String(latencyMs, 1) + " MS COMPENSATED  -  MONITOR: "
+           + (engine.isMonitoring() ? "INPUT" : "OFF");
+}
+
+void MainComponent::paintStatusBar(juce::Graphics& g)
+{
+    g.setColour(Theme::ink);
+    g.fillRect(statusBounds);
+    g.setColour(Theme::hud);
+    g.fillRect(statusBounds.withTrimmedTop(Pixel::line));
+
+    auto area = statusBounds.withTrimmedTop(Pixel::line).reduced(10, 0);
+    g.setFont(Pixel::uiFont(10.0f));
+
+    // Armed tracks (red LED) or the last status message.
+    juce::StringArray armed;
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+        if (auto* t = engine.getTrack(i); t != nullptr && t->isArmed())
+            armed.add(t->getName().toUpperCase() + (t->getInputChannel() < 0 ? " < NO INPUT" : t->isStereoInput() ? " < IN 1+2" : " < IN " + juce::String(t->getInputChannel() + 1)));
+
+    auto left = area.removeFromLeft(juce::jmin(420, area.getWidth() / 2));
+    const bool freshStatus = statusSetAtMs != 0 && juce::Time::getMillisecondCounter() - statusSetAtMs < 6000;
+    if (!armed.isEmpty() && !freshStatus)
+    {
+        Pixel::box(g, {left.getX(), left.getCentreY() - 4, 8, 8}, Theme::rec);
+        g.setColour(Theme::hudText);
+        g.drawText("ARMED: " + armed.joinIntoString(", "), left.withTrimmedLeft(14), juce::Justification::centredLeft, true);
+    }
+    else
+    {
+        g.setColour(Theme::hudText);
+        g.drawText(statusText.toUpperCase(), left, juce::Justification::centredLeft, true);
+    }
+
+    // Keycap prompts, right-aligned.
+    struct Prompt { const char* key; const char* label; };
+    const Prompt prompts[] = {{"SPACE", "PLAY"}, {"R", "REC"}, {"T", "TAKES"}, {"L", "LOOP"}, {"I", "MONITOR"}, {"TAB", "MIXER"}};
+    int x = area.getRight();
+   #if JUCE_ANDROID || JUCE_IOS
+    constexpr bool showKeyPrompts = false; // no keyboard on a phone/tablet
+   #else
+    constexpr bool showKeyPrompts = true;
+   #endif
+    for (int i = showKeyPrompts ? (int) std::size(prompts) - 1 : -1; i >= 0; --i)
+    {
+        const auto& p = prompts[i];
+        const int labelW = juce::GlyphArrangement::getStringWidthInt(Pixel::uiFont(10.0f), p.label) + 2;
+        const int keyW = juce::jmax(20, juce::GlyphArrangement::getStringWidthInt(Pixel::uiFont(8.0f), p.key) + 10);
+        x -= labelW;
+        g.setColour(Theme::hudText);
+        g.setFont(Pixel::uiFont(10.0f));
+        g.drawText(p.label, x, area.getY(), labelW, area.getHeight(), juce::Justification::centredLeft, false);
+        x -= keyW + 5;
+        juce::Rectangle<int> cap(x, area.getCentreY() - 8, keyW, 16);
+        Pixel::box(g, cap, Theme::paperLight);
+        g.setColour(Theme::ink);
+        g.setFont(Pixel::uiFont(8.0f));
+        g.drawText(p.key, cap, juce::Justification::centred, false);
+        x -= 14;
+    }
+
+    // Device info between the two.
+    g.setColour(Theme::hudLabel);
+    g.setFont(Pixel::uiFont(10.0f));
+    g.drawText(deviceSummary(), area.getX(), area.getY(), x - area.getX() - 10, area.getHeight(), juce::Justification::centredRight, true);
+}
+
+void MainComponent::resized()
+{
+    if (splash != nullptr)
+    {
+        splash->setBounds(getLocalBounds());
+        splash->toFront(false);
+    }
+    auto area = getLocalBounds();
+    if (mobileSheet != nullptr)
+        mobileSheet->setBounds(getLocalBounds());
+    if (library != nullptr)
+        library->setBounds(getLocalBounds());
+    updateTrackPage();
+
+    auto menuRow = area.removeFromTop(menuBarHeight);
+    menuBarComponent.setBounds(menuRow);
+    if (!Pixel::touchUi)
+        projectNameLabel.setBounds(menuRow.getRight() - 300, 0, 280, menuBarHeight - Pixel::line);
+
+    // Deck
+    deckBounds = area.removeFromTop(deckHeight);
+    const int dx = deckBounds.getX(), dy = deckBounds.getY();
+    logoBounds = {dx + 16, dy + 16, 64, 40};
+
+    if (Pixel::touchUi)
+    {
+        // Big finger targets where the logo + wordmark sit on desktop; the project name moves to
+        // the transport caption line.
+        // Narrow phones (S25: 1170 wide at 2x, less a camera cut-out) tighten this cluster so
+        // the LCD keeps its minimum width instead of running under the tempo controls.
+        const bool narrow = deckBounds.getWidth() < 1200;
+        menuButton.setBounds(dx + 12, dy + 10, narrow ? 62 : 74, 76);
+        undoButton.setBounds(menuButton.getRight() + 6, dy + 10, narrow ? 52 : 62, 76);
+        redoButton.setBounds(undoButton.getRight() + 6, dy + 10, narrow ? 52 : 62, 76);
+        projectNameLabel.setBounds(redoButton.getRight() + 10, dy + 3, 270, 18);
+        projectNameLabel.setJustificationType(juce::Justification::centredLeft);
+        if (menuSheet != nullptr)
+            menuSheet->setBounds(getLocalBounds());
+    }
+
+    {
+        const bool narrow = Pixel::touchUi && deckBounds.getWidth() < 1200;
+        int tx = Pixel::touchUi ? redoButton.getRight() + 10 : dx + 232;
+        const int gap = narrow ? 4 : 6;
+        rtzButton.setBounds(tx, dy + 24, narrow ? 46 : 52, 50);    tx = rtzButton.getRight() + gap;
+        playButton.setBounds(tx, dy + 24, narrow ? 54 : 60, 50);   tx = playButton.getRight() + gap;
+        stopButton.setBounds(tx, dy + 24, narrow ? 46 : 52, 50);   tx = stopButton.getRight() + gap;
+        recordButton.setBounds(tx, dy + 24, narrow ? 76 : 88, 50);
+    }
+
+    // Right cluster is anchored to the right edge so wider windows just get more air in the middle.
+    const int rx = deckBounds.getRight() - 440;
+
+    // The LCD gives up width on narrow windows (phones at 2x are 1200 wide) instead of running
+    // under the tempo controls.
+    const int lcdX = recordButton.getRight() + 20;
+    lcdBounds = {lcdX, dy + 10, juce::jlimit(196, 300, rx - 14 - lcdX), 76};
+    tempoLabel.setBounds(rx, dy + 6, 60, 14);
+    tempoEditor.setBounds(rx, dy + 22, 62, 28);
+    tapTempoButton.setBounds(rx + 66, dy + 22, 44, 30);
+    timeSigLabel.setBounds(rx, dy + 56, 40, 14);
+    timeSigEditor.setBounds(rx + 36, dy + 54, 46, 26);
+    lengthLabel.setBounds(rx + 86, dy + 56, 30, 14);
+    lengthEditor.setBounds(rx + 112, dy + 54, 44, 26);
+
+    clickLabel.setBounds(rx + 166, dy + 6, 60, 14);
+    clickButton.setBounds(rx + 166, dy + 22, 62, 30);
+    countInCombo.setBounds(rx + 232, dy + 22, 72, 28);
+    countInLabel.setBounds(rx + 232, dy + 6, 72, 14);
+
+    monitorButton.setBounds(rx + 166, dy + 54, 138, 28);
+
+    masterMeterBounds = {deckBounds.getRight() - 128, dy + 22, 116, 52};
+
+    // Bottom bars
+    statusBounds = area.removeFromBottom(statusBarHeight);
+    drawerBarBounds = area.removeFromBottom(drawerBarHeight);
+    mixerButton.setBounds(drawerBarBounds.getX() + 8, drawerBarBounds.getY() + 4, 110, drawerBarHeight - 8);
+    {
+        // Touch: taller bar and wider steppers (22 px is too small for a finger).
+        const int bh = drawerBarHeight - 8, step = Pixel::touchUi ? 34 : 22;
+        const int by = drawerBarBounds.getY() + 4;
+        int x = mixerButton.getRight() + (Pixel::touchUi ? 14 : 24);
+        loopButton.setBounds(x, by, 96, bh);           x += 96 + 8;
+        takesButton.setBounds(x, by, 104, bh);         x += 104 + 10;
+        recLabelBounds = {x, by, 58, bh};              x += 58 + 6;
+        recMinusButton.setBounds(x, by, step, bh);     x += step + 2;
+        recValueBounds = {x, by + 2, 30, bh - 4};      x += 30 + 2;
+        recPlusButton.setBounds(x, by, step, bh);      x += step + 10;
+        restLabelBounds = {x, by, 32, bh};             x += 32 + 6;
+        restMinusButton.setBounds(x, by, step, bh);    x += step + 2;
+        restValueBounds = {x, by + 2, 30, bh - 4};     x += 30 + 2;
+        restPlusButton.setBounds(x, by, step, bh);
+    }
+    exportButton.setBounds(drawerBarBounds.getRight() - 178, drawerBarBounds.getY() + 4, 170, drawerBarHeight - 8);
+
+    // Lyric sheet (InkWell) on the right of the tracks.
+    if (lyricsSheet != nullptr)
+        lyricsSheet->setBounds(area.removeFromRight(juce::jlimit(260, 380, area.getWidth() / 4)));
+
+    // Tracks: header column + timeline share one vertical scroll position.
+    const auto trackArea = area;
+    if (Pixel::touchUi)
+    {
+        // Phones: 3 tall rows fill the track area and the rest scroll (finger-sized controls
+        // beat seeing every track). Tablets with room keep at least the desktop height.
+        const int lanes = area.getHeight() - TimelineComponent::rulerHeight - 16; // 16: horizontal scrollbar
+        const int visibleRows = juce::jmax(3, lanes / 140);
+        TimelineComponent::rowHeight = juce::jmax(96, lanes / visibleRows);
+    }
+    auto headerArea = area.removeFromLeft(headerWidth);
+    // The timeline's horizontal scrollbar takes the bottom strip: both columns show exactly the
+    // height above it, so when every track fits there is nothing to scroll (no 1-scrollbar wobble).
+    const int hBar = timelineViewport.getScrollBarThickness();
+    const int visibleHeight = juce::jmax(0, trackArea.getHeight() - hBar);
+    headerViewport.setBounds(headerArea.withHeight(visibleHeight));
+    timelineViewport.setBounds(area);
+
+    const int contentHeight = TimelineComponent::rulerHeight + trackComponents.size() * TimelineComponent::rowHeight + 48;
+    timeline.setMinimumHeight(juce::jmax(visibleHeight, contentHeight));
+    timeline.relayout();
+
+    headerHolder.setSize(headerWidth, juce::jmax(visibleHeight, contentHeight));
+    pinStrips(timelineViewport.getViewPositionY());
+    if (Pixel::touchUi)
+    {
+        zoomOutButton.setBounds(headerWidth - 82, 1, 34, 24);
+        zoomInButton.setBounds(headerWidth - 44, 1, 34, 24);
+    }
+    else
+    {
+        zoomOutButton.setBounds(headerWidth - 62, 3, 24, 20);
+        zoomInButton.setBounds(headerWidth - 34, 3, 24, 20);
+    }
+    for (int i = 0; i < trackComponents.size(); ++i)
+        trackComponents.getUnchecked(i)->setBounds(0, TimelineComponent::rulerHeight + i * TimelineComponent::rowHeight,
+                                                   headerWidth, TimelineComponent::rowHeight);
+    addTrackButton.setBounds(8, TimelineComponent::rulerHeight + trackComponents.size() * TimelineComponent::rowHeight + 8,
+                             headerWidth - 16, 28);
+
+    // Mixer drawer overlays the bottom of the track area.
+    const int drawerH = juce::jmin(mixerDrawerHeight, trackArea.getHeight());
+    mixerDrawer.setBounds(trackArea.getX(), trackArea.getBottom() - drawerH, trackArea.getWidth(), drawerH);
+    auto drawerInner = mixerDrawer.getLocalBounds().withTrimmedTop(Pixel::line).reduced(10, 8);
+    masterMixerComponent.setBounds(drawerInner.removeFromRight(MixerChannelComponent::masterWidth)
+                                       .withHeight(MixerChannelComponent::preferredHeight));
+    drawerInner.removeFromRight(10);
+    mixerViewport.setBounds(drawerInner);
+
+    const int gap = 8;
+    mixerHolder.setSize(juce::jmax(drawerInner.getWidth(), mixerComponents.size() * (MixerChannelComponent::preferredWidth + gap)),
+                        MixerChannelComponent::preferredHeight);
+    for (int i = 0; i < mixerComponents.size(); ++i)
+        mixerComponents.getUnchecked(i)->setBounds(i * (MixerChannelComponent::preferredWidth + gap), 0,
+                                                   MixerChannelComponent::preferredWidth, MixerChannelComponent::preferredHeight);
+}
+
+void MainComponent::pinStrips(int viewY)
+{
+    tracksStrip.setBounds(0, viewY, headerWidth, TimelineComponent::rulerHeight);
+    tracksStrip.toFront(false);
+    timeline.setRulerTop(viewY);
+}
+
+void MainComponent::applyUiFlags(const juce::StringArray& args)
+{
+    bool anyUiFlag = false;
+    for (auto& arg : args)
+        if (arg.startsWith("--ui-"))
+            uiTestMode = anyUiFlag = true;
+    if (args.contains("--ui-real-session")) // test the real autosave/settings path
+        uiTestMode = false;
+
+    for (auto& arg : args)
+    {
+        // --ui-library-selftest=<dir>: library create/pack/import/merge, prints PASS/FAIL, quits.
+        if (arg.startsWith("--ui-library-selftest="))
+        {
+            const auto result = Library::selfTest(juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted()));
+            std::fprintf(stdout, "LIBRARY_SELFTEST %s\n", result.toRawUTF8());
+            std::fflush(stdout);
+            juce::File(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("tapedeck_library_selftest.txt")).replaceWithText(result);
+            juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
+            return;
+        }
+        // --ui-bleed-selftest=<dir>: BleedRemoval on synthetic files (a known leak, and none).
+        if (arg.startsWith("--ui-bleed-selftest="))
+        {
+            const juce::File dir(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            dir.createDirectory();
+            const double sr = 48000.0;
+            const int n = (int) (sr * 12), delay = 2731;
+            juce::Random rng(7);
+            juce::AudioBuffer<float> ref(2, n), voice(1, n);
+            for (int i = 0; i < n; ++i)
+            {
+                // reference: a click every 0.5 s + a panned "backing track"
+                const int inBeat = i % 24000;
+                const float click = inBeat < 600 ? 0.8f * std::sin((float) inBeat * 0.26f) * std::exp(-(float) inBeat / 150.0f) : 0.0f;
+                const float backing = 0.2f * std::sin((float) i * 0.013f) * std::sin((float) i * 0.0007f);
+                ref.setSample(0, i, click + backing);
+                ref.setSample(1, i, click + 0.3f * backing);
+                voice.setSample(0, i, 0.25f * std::sin((float) i * 0.031f + 3.0f * std::sin((float) i * 0.0003f)) * (0.5f + 0.5f * std::sin((float) i * 0.0001f))
+                                          + 0.01f * (rng.nextFloat() - 0.5f));
+            }
+            auto write = [sr](const juce::File& f, const juce::AudioBuffer<float>& b, int bits)
+            {
+                f.deleteFile();
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(f.createOutputStream().release(), sr, (unsigned) b.getNumChannels(), bits, {}, 0));
+                w->writeFromAudioSampleBuffer(b, 0, b.getNumSamples());
+            };
+            juce::AudioBuffer<float> leaky(1, n);
+            for (int i = 0; i < n; ++i)
+                leaky.setSample(0, i, voice.getSample(0, i) + (i >= delay ? 0.31f * ref.getSample(0, i - delay) + 0.17f * ref.getSample(1, i - delay) : 0.0f));
+            write(dir.getChildFile("ref.wav"), ref, 32);
+            write(dir.getChildFile("leaky.wav"), leaky, 24);
+            write(dir.getChildFile("clean.wav"), voice, 24);
+            const auto a = BleedRemoval::process(dir.getChildFile("leaky.wav"), dir.getChildFile("ref.wav"));
+            const auto b = BleedRemoval::process(dir.getChildFile("clean.wav"), dir.getChildFile("ref.wav"));
+            dir.getChildFile("result.txt").replaceWithText("leaky: applied=" + juce::String((int) a.applied) + " delay=" + juce::String(a.delaySamples)
+                + " reduction=" + juce::String(a.reductionDb, 1) + "\nclean: applied=" + juce::String((int) b.applied) + " delay=" + juce::String(b.delaySamples));
+            juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
+            return;
+        }
+        // --ui-library-root=<dir>: use another library folder (tests/screenshots).
+        if (arg.startsWith("--ui-library-root="))
+            libraryRoot = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+        // --ui-add-tracks=<n>, --ui-scroll-tracks=<px>, --ui-snapshot=<png>: render the window to a
+        // PNG after ~1.5 s (works with the screen locked), then quit.
+        // --ui-inkwell-root=<dir> --ui-open-song=<book title>:<song n> --ui-lyrics [--ui-lyrics-dump=<txt>]:
+        // lyric sheet tests (the dump writes the linked page + shown text after ~2.5 s, then quits).
+        if (arg.startsWith("--ui-inkwell-root="))
+            lyricsRootOverride = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+        if (arg.startsWith("--ui-open-song="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            for (const auto& b : Library::loadAll(libraryRoot))
+                if (b.title == v.upToLastOccurrenceOf(":", false, false))
+                    openLibrarySong(b, v.fromLastOccurrenceOf(":", false, false).getIntValue() - 1);
+        }
+        if (arg == "--ui-lyrics")
+            setLyricsOpen(true);
+        // --ui-transport-log=<txt>: after every key press, append "marker playhead playing"
+        // (real-input transport tests).
+        if (arg.startsWith("--ui-transport-log="))
+            transportLog = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+        if (arg.startsWith("--ui-lyrics-dump="))
+        {
+            const juce::File out(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            juce::Timer::callAfterDelay(2500, [sp = juce::Component::SafePointer<MainComponent>(this), out]
+            {
+                if (sp == nullptr) return;
+                out.replaceWithText(sp->lyricsSheet == nullptr ? juce::String("NO SHEET")
+                    : "PAGE=" + sp->lyricsSheet->getPage().getFullPathName() + "\nSONG=" + sp->lyricsSheet->getSongTitle()
+                      + "\n---\n" + sp->lyricsSheet->getShownText());
+                juce::JUCEApplication::quit();
+            });
+        }
+        if (arg.startsWith("--ui-add-tracks="))
+            for (int n = arg.fromFirstOccurrenceOf("=", false, false).getIntValue(); n > 0; --n)
+                addTrackClicked();
+        if (arg.startsWith("--ui-scroll-tracks="))
+        {
+            const int y = arg.fromFirstOccurrenceOf("=", false, false).getIntValue();
+            juce::Timer::callAfterDelay(800, [sp = juce::Component::SafePointer<MainComponent>(this), y]
+            {
+                if (sp) sp->timelineViewport.setViewPosition(sp->timelineViewport.getViewPositionX(), y);
+            });
+        }
+        // --ui-about-snapshot=<png>: render Help > About (licence + notices) to a PNG, then quit.
+        if (arg.startsWith("--ui-about-snapshot="))
+        {
+            const juce::File png(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            juce::Timer::callAfterDelay(800, [sp = juce::Component::SafePointer<MainComponent>(this), png]
+            {
+                if (sp == nullptr) return;
+                AboutPanel panel;
+                panel.setLookAndFeel(&sp->getLookAndFeel());
+                juce::Image image(juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true);
+                {
+                    juce::Graphics g(image);
+                    panel.paintEntireComponent(g, true);
+                }
+                png.deleteFile();
+                if (auto out = png.createOutputStream())
+                    juce::PNGImageFormat().writeImageToStream(image, *out);
+                panel.setLookAndFeel(nullptr);
+                juce::JUCEApplication::quit();
+            });
+        }
+        // --ui-settings-snapshot=<png>[|<driver type>]: switch to that driver type (e.g. "ASIO";
+        // test mode, so nothing is saved), render the Settings panel to a PNG, write the device in
+        // use and its latency next to it, then quit.
+        if (arg.startsWith("--ui-settings-snapshot="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            const juce::File png(v.upToFirstOccurrenceOf("|", false, false));
+            const auto type = v.contains("|") ? v.fromFirstOccurrenceOf("|", false, false) : juce::String();
+            juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this), png, type]
+            {
+                if (sp == nullptr) return;
+                auto& dm = sp->engine.getDeviceManager();
+                if (type.isNotEmpty())
+                    dm.setCurrentAudioDeviceType(type, true);
+                juce::Timer::callAfterDelay(1500, [sp, png]
+                {
+                    if (sp == nullptr) return;
+                    SettingsPanel panel(sp->engine);
+                    panel.setLookAndFeel(&sp->getLookAndFeel());
+                    juce::Image image(juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true);
+                    {
+                        juce::Graphics g(image);
+                        g.fillAll(Theme::woodDark);
+                        panel.paintEntireComponent(g, true);
+                    }
+                    png.deleteFile();
+                    if (auto out = png.createOutputStream())
+                        juce::PNGImageFormat().writeImageToStream(image, *out);
+                    auto& dm2 = sp->engine.getDeviceManager();
+                    auto* d = dm2.getCurrentAudioDevice();
+                    png.withFileExtension("txt").replaceWithText("type=" + dm2.getCurrentAudioDeviceType()
+                        + " device=" + (d ? d->getName() : juce::String("-"))
+                        + " rate=" + (d ? juce::String(d->getCurrentSampleRate()) : juce::String())
+                        + " buffer=" + (d ? juce::String(d->getCurrentBufferSizeSamples()) : juce::String())
+                        + " roundtrip_ms=" + juce::String(sp->engine.getReportedRoundTripLatencySeconds() * 1000.0, 2));
+                    panel.setLookAndFeel(nullptr);
+                    juce::JUCEApplication::quit();
+                });
+            });
+        }
+        if (arg.startsWith("--ui-snapshot="))
+        {
+            const juce::File png(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this), png]
+            {
+                if (sp == nullptr) return;
+                const auto image = sp->createComponentSnapshot(sp->getLocalBounds(), true, 1.0f);
+                png.deleteFile();
+                if (auto out = png.createOutputStream())
+                    juce::PNGImageFormat().writeImageToStream(image, *out);
+                const auto vp = sp->timelineViewport.getViewPosition();
+                png.withFileExtension("txt").replaceWithText("viewY=" + juce::String(vp.y) + " maxY="
+                    + juce::String(sp->timeline.getHeight() - sp->timelineViewport.getViewHeight())
+                    + " headerY=" + juce::String(sp->headerViewport.getViewPositionY()));
+                juce::JUCEApplication::quit();
+            });
+        }
+        // --ui-new-book=<single|ep|lp>[:create]: open the + slot's NEW BOOK panel, pick that KIND
+        // (and press CREATE) - for snapshots / tests without clicking.
+        if (arg.startsWith("--ui-new-book="))
+        {
+            const auto spec = arg.fromFirstOccurrenceOf("=", false, false);
+            const auto kindText = spec.upToFirstOccurrenceOf(":", false, false);
+            const auto kind = kindText == "lp" ? Library::Kind::lp : kindText == "ep" ? Library::Kind::ep : Library::Kind::single;
+            const bool create = spec.endsWith(":create");
+            juce::Timer::callAfterDelay(500, [sp = juce::Component::SafePointer<MainComponent>(this), kind, create]
+            {
+                if (sp == nullptr) return;
+                sp->showLibrary();
+                if (sp->library != nullptr)
+                {
+                    sp->library->testNewBook(kind, create);
+                    if (create) std::cout << "NEW_BOOK_CREATED" << std::endl;
+                }
+            });
+        }
+        // --ui-library-move=<dir>: what CHANGE... -> "Move them" does (tests).
+        if (arg.startsWith("--ui-library-move="))
+        {
+            const juce::File target(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this), target] { if (sp) sp->moveLibraryTo(target); });
+        }
+    }
+
+    // The library is the start screen (test runs opt in with --ui-library).
+    if (!anyUiFlag || args.contains("--ui-library"))
+        showLibrary();
+
+    // Loading screen (test runs opt in with --ui-splash[=<hold ms>]).
+    juce::String splashArg;
+    for (auto& arg : args)
+        if (arg.startsWith("--ui-splash"))
+            splashArg = arg;
+    if (!anyUiFlag || splashArg.isNotEmpty())
+    {
+        splash = std::make_unique<SplashComponent>();
+        if (splashArg.startsWith("--ui-splash="))
+            splash->setHoldMs(splashArg.fromFirstOccurrenceOf("=", false, false).getDoubleValue());
+        splash->onFinished = [sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->splash.reset(); };
+        // The splash is on screen: now open the audio device (the slow part), then finish.
+        splash->onShown = [sp = juce::Component::SafePointer<MainComponent>(this)]
+        {
+            if (sp == nullptr) return;
+            sp->openAudioDevice();
+            if (sp->splash) sp->splash->setReady();
+        };
+        splash->setBounds(getLocalBounds());
+        addAndMakeVisible(*splash);
+    }
+    if (splash == nullptr)
+        openAudioDevice();
+
+    // Opened with a .tdbook (double-click / "Open with"): import it.
+    for (auto& arg : args)
+        if (arg.unquoted().endsWithIgnoreCase(".tdbook") && juce::File::isAbsolutePath(arg.unquoted()))
+        {
+            const juce::File pack(arg.unquoted());
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this), pack] { if (sp) sp->importPackFile(pack); });
+        }
+
+    for (auto& arg : args)
+    {
+        if (arg.startsWith("--ui-load="))
+        {
+            loadProjectFile(juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted()));
+        }
+        if (arg.startsWith("--ui-import="))
+        {
+            // Keep screenshot runs out of the user's real recordings folder.
+            recordingsFolder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("TapeDeck UI test");
+            recordingsFolder.createDirectory();
+            const auto path = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            const auto& mt = engine.getMusicalTime();
+            for (int t = 0; t < juce::jmin(3, engine.getNumTracks()); ++t)
+                importFilesOntoTrack({path}, t, mt.positionToSeconds(1 + 2 * t, 1, 1));
+        }
+    }
+
+    if (args.contains("--ui-arm") && engine.getNumTracks() > 0)
+    {
+        engine.getTrack(0)->setArmed(true);
+        if (args.contains("--ui-stereo"))
+            engine.getTrack(0)->setStereoInput(true);
+        rebuildTrackList();
+    }
+
+    for (auto& arg : args)
+        if (arg.startsWith("--ui-split="))
+        {
+            engine.setPlayheadSeconds(arg.fromFirstOccurrenceOf("=", false, false).getDoubleValue());
+            splitAtPlayhead();
+            engine.setPlayheadSeconds(0.0);
+        }
+
+    // Edit hooks, run in order: --ui-select=<track>:<clip> --ui-copy --ui-paste-at=<s>
+    // --ui-fill-vary --ui-delete  (then --ui-save / --ui-export as usual)
+    for (auto& arg : args)
+    {
+        if (arg.startsWith("--ui-select="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false);
+            timeline.selectClip(v.upToFirstOccurrenceOf(":", false, false).getIntValue(), v.fromFirstOccurrenceOf(":", false, false).getIntValue());
+        }
+        else if (arg == "--ui-copy")
+            copySelection();
+        else if (arg.startsWith("--ui-paste-at="))
+        {
+            engine.setPlayheadSeconds(arg.fromFirstOccurrenceOf("=", false, false).getDoubleValue());
+            pasteSelection();
+        }
+        else if (arg == "--ui-fill-vary")
+            loopFillOntoTrack(timeline.getSelectedTrackRow(), true);
+        else if (arg == "--ui-delete")
+            deleteSelection();
+    }
+
+    if (args.contains("--ui-fxdemo") && engine.getNumTracks() > 1)
+    {
+        auto& m = engine.getTrack(0)->getMixer();
+        m.setLowGainDb(6.0f); m.setMidGainDb(-3.5f); m.setHighGainDb(2.0f);
+        m.setCompressionAmount(0.4f); m.setReverbMix(0.25f); m.setPan(0.5f);
+        engine.getTrack(1)->getMixer().setPan(-1.0f);
+    }
+
+    if (args.contains("--ui-mixer"))
+        setMixerOpen(true);
+
+    if (args.contains("--ui-play"))
+    {
+        engine.setMarkerSeconds(engine.getMusicalTime().positionToSeconds(2, 3, 1));
+        repaint();
+    }
+
+    if (args.contains("--ui-run"))
+        playClicked();
+
+    if (args.contains("--ui-monitor"))
+        setMonitoring(true);
+
+    // End-to-end take-mode test: --ui-takes=2:1 --ui-test-input=<wav> --ui-dump=<wav>
+    // --ui-recordings=<dir> --ui-record --ui-stop-after=<seconds> --ui-save=<file.dawproj> --ui-quit
+    int stopAfterMs = 0;
+    juce::File saveTo, exportTo, abletonTo, dawProjectTo, stemsTo;
+    double exportSeconds = 0.0;
+    for (auto& arg : args)
+    {
+        if (arg.startsWith("--ui-takes="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false);
+            setTakeMode(true, v.upToFirstOccurrenceOf(":", false, false).getIntValue(), v.fromFirstOccurrenceOf(":", false, false).getIntValue());
+        }
+        else if (arg.startsWith("--ui-test-input="))
+        {
+            const juce::File f(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            if (std::unique_ptr<juce::AudioFormatReader> r(engine.getFormatManager().createReaderFor(f)); r != nullptr)
+            {
+                juce::AudioBuffer<float> b((int) r->numChannels, (int) r->lengthInSamples);
+                r->read(&b, 0, b.getNumSamples(), 0, true, true);
+                engine.setTestInput(b);
+            }
+        }
+        else if (arg == "--ui-loopback")
+            engine.setTestLoopback(true);
+        else if (arg.startsWith("--ui-latency-offset="))
+            engine.setRecordingOffsetMs(arg.fromFirstOccurrenceOf("=", false, false).getDoubleValue());
+        else if (arg.startsWith("--ui-dump="))
+            engine.startOutputDump(juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted()));
+        else if (arg.startsWith("--ui-stop-after="))
+            stopAfterMs = (int) (arg.fromFirstOccurrenceOf("=", false, false).getDoubleValue() * 1000.0);
+        else if (arg.startsWith("--ui-save="))
+            saveTo = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+        else if (arg.startsWith("--ui-export="))
+        {
+            // --ui-export=<wav>:<seconds> - offline mixdown of [0, seconds) after any recording/save.
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            exportTo = juce::File(v.upToLastOccurrenceOf(":", false, false));
+            exportSeconds = v.fromLastOccurrenceOf(":", false, false).getDoubleValue();
+        }
+        else if (arg.startsWith("--ui-export-ableton="))
+            abletonTo = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted()); // parent folder
+        else if (arg.startsWith("--ui-export-dawproject="))
+            dawProjectTo = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted()); // parent folder
+        else if (arg.startsWith("--ui-export-stems="))
+            stemsTo = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted()); // parent folder
+        else if (arg.startsWith("--ui-recordings="))
+        {
+            recordingsFolder = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            recordingsFolder.createDirectory();
+        }
+    }
+
+    if (args.contains("--ui-click"))
+    {
+        clickButton.setToggleState(true, juce::dontSendNotification);
+        clickToggled();
+    }
+
+    if (args.contains("--ui-loop"))
+        setLoopEnabled(true);
+
+    if (args.contains("--ui-run") && stopAfterMs > 0)
+    {
+        const bool quit = args.contains("--ui-quit");
+        juce::Component::SafePointer<MainComponent> safeThis(this);
+        juce::Timer::callAfterDelay(stopAfterMs, [safeThis, quit]
+        {
+            if (safeThis == nullptr)
+                return;
+            safeThis->stopClicked();
+            safeThis->engine.stopOutputDump();
+            if (quit)
+                juce::Timer::callAfterDelay(1000, [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
+        });
+    }
+
+    if (args.contains("--ui-record"))
+    {
+        const bool quit = args.contains("--ui-quit");
+        juce::Component::SafePointer<MainComponent> safeThis(this);
+        juce::Timer::callAfterDelay(500, [safeThis, stopAfterMs, saveTo, exportTo, exportSeconds, quit]
+        {
+            if (safeThis == nullptr)
+                return;
+            safeThis->recordClicked();
+            if (stopAfterMs <= 0)
+                return;
+            juce::Timer::callAfterDelay(stopAfterMs, [safeThis, saveTo, exportTo, exportSeconds, quit]
+            {
+                if (safeThis == nullptr)
+                    return;
+                safeThis->stopClicked();
+                safeThis->engine.stopOutputDump();
+                if (saveTo != juce::File())
+                    Project::save(safeThis->engine, safeThis->trackCounter, safeThis->projectName, saveTo);
+                if (exportTo != juce::File())
+                    safeThis->engine.exportToFile(exportTo, 0.0, exportSeconds);
+                if (quit)
+                    juce::Timer::callAfterDelay(1500, [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
+            });
+        });
+    }
+
+    if (!args.contains("--ui-record") && (exportTo != juce::File() || saveTo != juce::File() || abletonTo != juce::File()
+                                         || dawProjectTo != juce::File() || stemsTo != juce::File()))
+    {
+        if (saveTo != juce::File())
+            Project::save(engine, trackCounter, projectName, saveTo);
+        if (exportTo != juce::File())
+            engine.exportToFile(exportTo, 0.0, exportSeconds);
+        if (abletonTo != juce::File())
+            exportOtherDawTo(OtherDaw::ableton, abletonTo, false);
+        if (dawProjectTo != juce::File())
+            exportOtherDawTo(OtherDaw::dawProject, dawProjectTo, false);
+        if (stemsTo != juce::File())
+            exportOtherDawTo(OtherDaw::stems, stemsTo, false);
+        if (args.contains("--ui-quit"))
+            juce::Timer::callAfterDelay(300, [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
+    }
+
+    if (args.contains("--ui-fx") && !trackComponents.isEmpty())
+    {
+        juce::Component::SafePointer<MainComponent> safeThis(this);
+        juce::Timer::callAfterDelay(300, [safeThis]
+        {
+            if (safeThis != nullptr && !safeThis->trackComponents.isEmpty())
+                safeThis->showFxForTrack(0, *safeThis->trackComponents.getFirst());
+        });
+    }
+}
+
+void MainComponent::toggleTouchMenu()
+{
+    if (menuSheet != nullptr)
+    {
+        menuSheet.reset();
+        menuButton.setToggleState(false, juce::dontSendNotification);
+        menuButton.setGlyphColour(Theme::textOnWood);
+        return;
+    }
+
+    closeFx();
+    menuSheet = std::make_unique<TouchMenuSheet>();
+    menuSheet->onDismiss = [this] { juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp != nullptr && sp->menuSheet != nullptr) sp->toggleTouchMenu(); }); };
+    menuSheet->onItem = [this](int id)
+    {
+        // Close first (the action may open a dialog), then run it on the next message.
+        juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this), id]
+        {
+            if (sp == nullptr)
+                return;
+            if (sp->menuSheet != nullptr)
+                sp->toggleTouchMenu();
+            sp->menuItemSelected(id, 0);
+        });
+    };
+    menuSheet->onSubMenu = [this](const juce::PopupMenu& subMenu)
+    {
+        juce::PopupMenu sub(subMenu); // showMenuAsync isn't const
+        sub.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&menuButton), [sp = juce::Component::SafePointer<MainComponent>(this)](int id)
+        {
+            if (sp == nullptr || id == 0)
+                return;
+            if (sp->menuSheet != nullptr)
+                sp->toggleTouchMenu();
+            sp->menuItemSelected(id, 0);
+        });
+    };
+    menuSheet->setBounds(getLocalBounds());
+    auto sections = TouchMenuSheet::fromMenuBar(*this);
+    for (auto& section : sections) // Undo/Redo have their own big buttons on touch
+        section.items.erase(std::remove_if(section.items.begin(), section.items.end(),
+                                           [](const auto& item) { return item->id == 20 || item->id == 21; }),
+                            section.items.end());
+    menuSheet->setSections(std::move(sections), deckBounds.getBottom());
+    addAndMakeVisible(*menuSheet);
+    menuSheet->toFront(false);
+    menuButton.setToggleState(true, juce::dontSendNotification);
+    menuButton.setGlyphColour(Theme::ink); // readable on the lit (gold) button
+}
+
+void MainComponent::setLoopEnabled(bool shouldLoop)
+{
+    if (shouldLoop)
+    {
+        // Loop the ruler selection; otherwise keep the previous loop range; otherwise 4 bars
+        // from the bar the playhead is in.
+        double start = engine.getLoopStartSeconds(), end = engine.getLoopEndSeconds();
+        if (timeline.hasRangeSelection())
+        {
+            start = timeline.getRangeSelection().getStart();
+            end = timeline.getRangeSelection().getEnd();
+        }
+        else if (end - start < 0.05)
+        {
+            const double bar = engine.getMusicalTime().secondsPerMeasure();
+            start = std::floor(engine.getPlayheadSeconds() / bar + 1.0e-9) * bar;
+            end = start + 4 * bar;
+        }
+        engine.setLoop(true, start, end);
+        const auto& mt = engine.getMusicalTime();
+        setStatus("Looping " + mt.formatPosition(start) + " to " + mt.formatPosition(end) + " - drag across the ruler to change it");
+    }
+    else
+    {
+        engine.setLoop(false, engine.getLoopStartSeconds(), engine.getLoopEndSeconds());
+        setStatus("Loop off");
+    }
+
+    refreshRecordingOptions();
+    timeline.repaint();
+}
+
+void MainComponent::setTakeMode(bool enabled, int recBars, int restBars)
+{
+    engine.setTakeMode(enabled, recBars, restBars);
+    refreshRecordingOptions();
+    if (enabled)
+        setStatus("Take mode: record " + juce::String(engine.getTakeRecBars()) + " bars, rest "
+                  + juce::String(engine.getTakeRestBars()) + " - press R, play until you're happy, then Stop");
+    else
+        setStatus("Take mode off");
+}
+
+void MainComponent::refreshRecordingOptions()
+{
+    const bool loopOn = engine.isLoopEnabled() && !engine.isTakeRecording();
+    loopButton.setToggleState(loopOn, juce::dontSendNotification);
+    loopButton.setButtonText(loopOn ? "Loop: on" : "Loop: off");
+
+    const bool takesOn = engine.isTakeModeEnabled();
+    takesButton.setToggleState(takesOn, juce::dontSendNotification);
+    takesButton.setButtonText(takesOn ? "Takes: on" : "Takes: off");
+
+    const bool idle = !engine.isRecording();
+    takesButton.setEnabled(idle);
+    recMinusButton.setEnabled(idle && engine.getTakeRecBars() > 1);
+    recPlusButton.setEnabled(idle && engine.getTakeRecBars() < 64);
+    restMinusButton.setEnabled(idle && engine.getTakeRestBars() > 0);
+    restPlusButton.setEnabled(idle && engine.getTakeRestBars() < 16);
+    repaint(drawerBarBounds);
+}
+
+void MainComponent::setMonitoring(bool shouldMonitor)
+{
+    engine.setMonitoring(shouldMonitor);
+    monitorButton.setToggleState(shouldMonitor, juce::dontSendNotification);
+    monitorButton.setButtonText(shouldMonitor ? "Monitor: input" : "Monitor: off");
+    // Interfaces like the Vocaster already play the mic in their headphones with no delay; our
+    // monitor adds a second, later copy - together they sound phasey / "warped".
+    const bool hardwareMonitoring = engine.getInputChannelName(0).isNotEmpty();
+    setStatus(!shouldMonitor ? juce::String("Monitoring off")
+              : hardwareMonitoring ? "Your interface already plays the mic in its headphones - TapeDeck's monitor adds a delayed copy (sounds warped). Usually leave it off."
+                                   : "Monitoring armed inputs - use headphones to avoid feedback");
+}
+
+void MainComponent::setMixerOpen(bool shouldBeOpen)
+{
+    mixerOpen = shouldBeOpen;
+    mixerButton.setToggleState(mixerOpen, juce::dontSendNotification);
+    mixerButton.setButtonText(mixerOpen ? "Hide mixer" : "Mixer");
+    mixerDrawer.setVisible(mixerOpen);
+    if (mixerOpen)
+        mixerDrawer.toFront(false);
+}
+
+void MainComponent::closeFx()
+{
+    fxPopover.reset();
+    fxTrackIndex = -1;
+}
+
+void MainComponent::showFxForTrack(int trackIndex, juce::Component& anchor)
+{
+    auto* track = engine.getTrack(trackIndex);
+    const bool wasOpenForThisTrack = fxPopover != nullptr && fxTrackIndex == trackIndex;
+    closeFx();
+    if (track == nullptr || wasOpenForThisTrack) // FX button toggles its own popover
+        return;
+
+    auto panel = std::make_unique<FxPanel>(track->getMixer(), track->getName());
+    panel->onClose = [this] { juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp != nullptr) sp->closeFx(); }); };
+
+    // Anchor just right of the header column, level with the FX button, kept on screen.
+    const auto a = getLocalArea(&anchor, anchor.getLocalBounds());
+    auto bounds = panel->getBounds().withPosition(headerWidth + 8, a.getY() - 6);
+    bounds = bounds.constrainedWithin(getLocalBounds().withTrimmedTop(menuBarHeight + deckHeight)
+                                                      .withTrimmedBottom(drawerBarHeight + statusBarHeight));
+    panel->setBounds(bounds);
+    addAndMakeVisible(*panel);
+    panel->toFront(false);
+    fxPopover = std::move(panel);
+    fxTrackIndex = trackIndex;
+}
+
+void MainComponent::addTrackClicked()
+{
+    pushUndoSnapshot();
+    engine.addTrack("Track " + juce::String(++trackCounter));
+    rebuildTrackList();
+}
+
+void MainComponent::deleteTrackClicked(int trackIndex)
+{
+    auto* track = engine.getTrack(trackIndex);
+    if (track == nullptr)
+        return;
+
+    auto trackName = track->getName();
+
+    // Undo now makes this genuinely safe to click, but it's still one-way for the file on disk
+    // in the rare case a later action (e.g. re-recording that name again) reuses it - so it still
+    // warrants a confirmation rather than becoming a silent instant action.
+    auto* alert = new juce::AlertWindow("Delete Track", "Delete \"" + trackName + "\"? (Ctrl+Z will undo this.)",
+                                         juce::MessageBoxIconType::WarningIcon);
+    alert->addButton("Delete", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    placeAboveKeyboard(*alert);
+    alert->enterModalState(true, juce::ModalCallbackFunction::create([this, alert, trackIndex](int result)
+    {
+        std::unique_ptr<juce::AlertWindow> ownedAlert(alert);
+
+        if (result != 1)
+            return;
+
+        pushUndoSnapshot();
+        engine.removeTrack(trackIndex);
+        rebuildTrackList();
+    }));
+}
+
+void MainComponent::playClicked()
+{
+    // Always starts from the marker (it stays put while the playhead runs ahead).
+    if (!engine.isPlaying())
+        engine.returnToMarker();
+    engine.startPlayback();
+}
+
+void MainComponent::pauseClicked()
+{
+    // Halts playback and sends the playhead back to the marker, so Play repeats the same spot.
+    engine.stopPlayback();
+    engine.returnToMarker();
+    repaint(lcdBounds);
+}
+
+void MainComponent::returnToStartClicked()
+{
+    // Enter / Home / the |< button: marker (and playhead) back to bar 1.
+    engine.setMarkerSeconds(0.0);
+    repaint(lcdBounds);
+}
+
+void MainComponent::nudgeMarker(int direction, bool byMeasure)
+{
+    // One beat (or bar with Ctrl) to the next grid line in that direction. While playing it
+    // steps from where the playhead is and playback jumps there; otherwise from the marker.
+    const auto& mt = engine.getMusicalTime();
+    const double unit = byMeasure ? mt.secondsPerMeasure() : mt.secondsPerBeat();
+    const double from = engine.isPlaying() ? engine.getPlayheadSeconds() : engine.getMarkerSeconds();
+    const double grid = from / unit;
+    const double target = direction > 0 ? (std::floor(grid + 1.0e-6) + 1.0) * unit
+                                        : (std::ceil(grid - 1.0e-6) - 1.0) * unit;
+    engine.setMarkerSeconds(juce::jmax(0.0, target));
+    repaint(lcdBounds);
+}
+
+void MainComponent::stopClicked()
+{
+    const bool wasRecording = engine.isRecording();
+    const bool wasTakeRecording = engine.isTakeRecording();
+
+    const int takes = engine.stopRecording();
+    engine.stopPlayback();
+    engine.returnToMarker(); // Stop/Esc goes back to the marker too (Enter is "to bar 1")
+
+    // stopRecording() merges each capture into its track's file and places the clip (or take
+    // stack) - the timeline needs telling, or the new audio never becomes visible.
+    if (wasRecording)
+    {
+        timeline.rebuildClips();
+        refreshRecordingOptions();
+        if (wasTakeRecording)
+            setStatus(takes == 0 ? "No complete take recorded"
+                      : takes == 1 ? "1 take recorded"
+                      : juce::String(takes) + " takes recorded - " +
+                     #if JUCE_ANDROID || JUCE_IOS
+                        "tap the arrows on the clip to switch (long-press for more)");
+                     #else
+                        "click the arrows on the clip to switch (right-click for more)");
+                     #endif
+
+        if (const auto bleed = engine.takeBleedReport(); bleed.isNotEmpty())
+            setStatus(bleed);
+        // Clicks in the take? Say so, and why, instead of leaving it to be found later.
+        const auto glitches = engine.takeRecordingGlitchReport();
+        if (glitches.droppedBlocks > 0)
+            setStatus("Storage too slow: " + juce::String(glitches.droppedBlocks) + " gaps in this recording - free up space or record fewer tracks");
+        else if (glitches.deviceXruns > 0)
+            setStatus("Audio dropped out " + juce::String(glitches.deviceXruns) + (glitches.deviceXruns == 1 ? " time" : " times")
+                      + " while recording - raise the buffer size in Settings");
+        juce::Logger::writeToLog("TapeDeck recording: xruns=" + juce::String(glitches.deviceXruns) + " storageGaps=" + juce::String(glitches.droppedBlocks)
+                                 + " device=" + deviceSummary());
+        juce::Logger::writeToLog("TapeDeck inputs: " + engine.takeChannelPeaksReport());
+    }
+}
+
+void MainComponent::recordClicked()
+{
+    if (engine.isRecording())
+        return;
+
+    pushUndoSnapshot();
+    engine.takeChannelPeaksReport(); // reset: the report after Stop covers just this recording
+    engine.startRecording(recordingsFolder, countInCombo.getSelectedId() - 1);
+    refreshRecordingOptions();
+    timeline.repaint();
+}
+
+void MainComponent::clickToggled()
+{
+    engine.setClickEnabled(clickButton.getToggleState());
+    clickButton.setButtonText(clickButton.getToggleState() ? "On" : "Off");
+}
+
+void MainComponent::pushUndoSnapshot()
+{
+    undoStack.push_back(Project::captureState(engine, trackCounter, projectName));
+    if ((int) undoStack.size() > maxUndoDepth)
+        undoStack.erase(undoStack.begin());
+
+    redoStack.clear();
+    projectDirty = true;
+    repaint();
+}
+
+void MainComponent::undo()
+{
+    if (undoStack.empty())
+    {
+        setStatus("Nothing to undo");
+        return;
+    }
+
+    redoStack.push_back(Project::captureState(engine, trackCounter, projectName));
+
+    auto snapshot = undoStack.back();
+    undoStack.pop_back();
+
+    engine.stopRecording();
+    engine.stopPlayback();
+    Project::restoreState(engine, trackCounter, projectName, snapshot);
+
+    rebuildTrackList();
+    refreshMusicalTimeEditors();
+    projectNameLabel.setText(projectName.toUpperCase(), juce::dontSendNotification);
+    projectDirty = true;
+    setStatus("Undid last change");
+    repaint();
+}
+
+void MainComponent::redo()
+{
+    if (redoStack.empty())
+    {
+        setStatus("Nothing to redo");
+        return;
+    }
+
+    undoStack.push_back(Project::captureState(engine, trackCounter, projectName));
+
+    auto snapshot = redoStack.back();
+    redoStack.pop_back();
+
+    engine.stopRecording();
+    engine.stopPlayback();
+    Project::restoreState(engine, trackCounter, projectName, snapshot);
+
+    rebuildTrackList();
+    refreshMusicalTimeEditors();
+    projectNameLabel.setText(projectName.toUpperCase(), juce::dontSendNotification);
+    projectDirty = true;
+    setStatus("Redid change");
+    repaint();
+}
+
+bool MainComponent::keyPressed(const juce::KeyPress& key)
+{
+    const bool handled = handleKey(key);
+    if (transportLog != juce::File())
+        juce::Timer::callAfterDelay(150, [sp = juce::Component::SafePointer<MainComponent>(this), key]
+        {
+            if (sp != nullptr)
+                sp->transportLog.appendText(key.getTextDescription() + " " + juce::String(sp->engine.getMarkerSeconds(), 4) + " "
+                                            + juce::String(sp->engine.getPlayheadSeconds(), 4) + " "
+                                            + juce::String((int) sp->engine.isPlaying()) + "\n");
+        });
+    return handled;
+}
+
+void MainComponent::globalFocusChanged(juce::Component* focused)
+{
+    // Clicking a button, fader, knob or drop-down gives it keyboard focus, and then it eats the
+    // transport keys: Enter "clicks" the last button touched (e.g. toggles Solo) and arrows move
+    // a fader. Hand focus straight back so Space/Enter/arrows always drive the transport.
+    // Editable text fields (tempo, names) keep focus so they can be typed in.
+    if (focused == nullptr || focused == this || !isParentOf(focused))
+        return;
+    if (auto* text = dynamic_cast<juce::TextEditor*>(focused); text != nullptr && !text->isReadOnly())
+        return;
+    if (dynamic_cast<juce::Button*>(focused) == nullptr && dynamic_cast<juce::Slider*>(focused) == nullptr
+        && dynamic_cast<juce::ComboBox*>(focused) == nullptr && dynamic_cast<juce::TextEditor*>(focused) == nullptr)
+        return;
+    // On the library screen the library takes the keys instead (Enter opens, arrows pick a book).
+    if (library != nullptr && library->isVisible() && library->isParentOf(focused))
+    {
+        juce::MessageManager::callAsync([lib = juce::Component::SafePointer<LibraryComponent>(library.get())]
+        {
+            if (lib != nullptr && lib->isShowing())
+                lib->grabKeyboardFocus();
+        });
+        return;
+    }
+    juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)]
+    {
+        if (sp != nullptr && sp->isShowing())
+            sp->grabKeyboardFocus();
+    });
+}
+
+bool MainComponent::handleKey(const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0))
+    {
+        undo();
+        return true;
+    }
+
+    if (key == juce::KeyPress('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)
+        || key == juce::KeyPress('y', juce::ModifierKeys::commandModifier, 0))
+    {
+        redo();
+        return true;
+    }
+
+    if (key == juce::KeyPress::spaceKey)
+    {
+        if (engine.isPlaying())
+            pauseClicked();
+        else
+            playClicked();
+        return true;
+    }
+
+    if (key == juce::KeyPress::escapeKey)
+    {
+        if (fxPopover != nullptr)
+            closeFx();
+        else
+            stopClicked();
+        return true;
+    }
+
+    if (key == juce::KeyPress('l', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
+    {
+        setLyricsOpen(lyricsSheet == nullptr);
+        return true;
+    }
+
+    if (key == juce::KeyPress::tabKey)
+    {
+        setMixerOpen(!mixerOpen);
+        return true;
+    }
+
+    if (key == juce::KeyPress::homeKey || key == juce::KeyPress::returnKey)
+    {
+        returnToStartClicked();
+        return true;
+    }
+
+    if (key == juce::KeyPress('s', juce::ModifierKeys::commandModifier, 0))
+    {
+        saveClicked();
+        return true;
+    }
+
+    if (key == juce::KeyPress('c', juce::ModifierKeys::commandModifier, 0))
+    {
+        copySelection();
+        return true;
+    }
+
+    if (key == juce::KeyPress('v', juce::ModifierKeys::commandModifier, 0))
+    {
+        pasteSelection();
+        return true;
+    }
+
+    if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
+    {
+        deleteSelection();
+        return true;
+    }
+
+    if (key == juce::KeyPress('n', juce::ModifierKeys::commandModifier, 0))
+    {
+        showLibrary();
+        if (library != nullptr)
+            library->startNewBook(Library::Kind::single);
+        return true;
+    }
+
+    if (key == juce::KeyPress('l', juce::ModifierKeys::commandModifier, 0))
+    {
+        showLibrary();
+        return true;
+    }
+
+    if (key == juce::KeyPress('o', juce::ModifierKeys::commandModifier, 0))
+    {
+        loadClicked();
+        return true;
+    }
+
+    if (key == juce::KeyPress('e', juce::ModifierKeys::commandModifier, 0))
+    {
+        exportClicked();
+        return true;
+    }
+
+    if (key == juce::KeyPress('s', juce::ModifierKeys::noModifiers, 0))
+    {
+        splitAtPlayhead();
+        return true;
+    }
+
+    if (key == juce::KeyPress('r', juce::ModifierKeys::noModifiers, 0))
+    {
+        recordClicked();
+        return true;
+    }
+
+    if (key == juce::KeyPress('l', juce::ModifierKeys::noModifiers, 0))
+    {
+        setLoopEnabled(!engine.isLoopEnabled());
+        return true;
+    }
+
+    if (key == juce::KeyPress('t', juce::ModifierKeys::noModifiers, 0))
+    {
+        if (!engine.isRecording())
+            setTakeMode(!engine.isTakeModeEnabled(), engine.getTakeRecBars(), engine.getTakeRestBars());
+        return true;
+    }
+
+    if (key == juce::KeyPress('i', juce::ModifierKeys::noModifiers, 0))
+    {
+        setMonitoring(!engine.isMonitoring());
+        return true;
+    }
+
+    if (key == juce::KeyPress('c', juce::ModifierKeys::noModifiers, 0))
+    {
+        clickButton.setToggleState(!clickButton.getToggleState(), juce::dontSendNotification);
+        clickToggled();
+        return true;
+    }
+
+    if (key == juce::KeyPress('=', juce::ModifierKeys::commandModifier, 0)
+        || key == juce::KeyPress('+', juce::ModifierKeys::commandModifier, 0))
+    {
+        timeline.zoomIn();
+        return true;
+    }
+
+    if (key == juce::KeyPress('-', juce::ModifierKeys::commandModifier, 0))
+    {
+        timeline.zoomOut();
+        return true;
+    }
+
+    if (key.getKeyCode() == juce::KeyPress::leftKey || key.getKeyCode() == juce::KeyPress::rightKey)
+    {
+        if (!engine.isRecording())
+            nudgeMarker(key.getKeyCode() == juce::KeyPress::rightKey ? 1 : -1, key.getModifiers().isCommandDown());
+        return true;
+    }
+
+    return false;
+}
+
+void MainComponent::setStatus(const juce::String& message)
+{
+    statusText = message;
+    statusSetAtMs = juce::Time::getMillisecondCounter();
+    repaint(statusBounds);
+}
+
+void MainComponent::changeLibraryFolder()
+{
+    chooser = std::make_unique<juce::FileChooser>("Choose where TapeDeck keeps your library", libraryRoot.getParentDirectory());
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                         [sp = juce::Component::SafePointer<MainComponent>(this)](const juce::FileChooser& fc)
+    {
+        const auto picked = fc.getResult();
+        if (sp == nullptr || picked == juce::File())
+            return;
+        // A folder that already is a library is used as it is; any other folder gets a
+        // "TapeDeck Library" folder inside it.
+        const bool isLibrary = picked.getFileName().equalsIgnoreCase("TapeDeck Library") || !Library::loadAll(picked).empty();
+        const auto target = isLibrary ? picked : picked.getChildFile("TapeDeck Library");
+        if (target == sp->libraryRoot)
+            return;
+        if (target.isAChildOf(sp->libraryRoot))
+        {
+            sp->setStatus("Pick a folder outside the current library");
+            return;
+        }
+        const auto books = Library::loadAll(sp->libraryRoot);
+        if (books.empty())
+        {
+            sp->moveLibraryTo(target); // nothing to ask about (moves any .backups along)
+            return;
+        }
+        auto* alert = new juce::AlertWindow("Move your library?",
+                                            "Move your " + juce::String((int) books.size()) + (books.size() == 1 ? " release" : " releases")
+                                                + " to\n" + target.getFullPathName() + "\n\nor leave them where they are and start the new folder empty?",
+                                            juce::MessageBoxIconType::NoIcon);
+        alert->addButton("Move them", 1);
+        alert->addButton("Leave them", 2);
+        alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        alert->enterModalState(true, juce::ModalCallbackFunction::create([alert, sp, target](int result)
+        {
+            std::unique_ptr<juce::AlertWindow> owned(alert);
+            if (sp == nullptr || result == 0)
+                return;
+            if (result == 1)
+                sp->moveLibraryTo(target);
+            else
+                sp->useLibraryFolder(target);
+        }));
+    });
+}
+
+void MainComponent::moveLibraryTo(const juce::File& target)
+{
+    // An open song's audio is memory-mapped: save and close it first.
+    releaseBookIfOpen(libraryRoot);
+    target.createDirectory();
+    int moved = 0, failed = 0;
+    for (const auto& item : libraryRoot.findChildFiles(juce::File::findDirectories, false))
+    {
+        auto dest = target.getChildFile(item.getFileName());
+        if (dest.exists())
+            dest = dest.getNonexistentSibling(true);
+        // Same drive: a rename. Another drive: copy, check, then remove the original.
+        bool ok = item.moveFileTo(dest);
+        if (!ok && item.copyDirectoryTo(dest))
+            ok = item.deleteRecursively();
+        ok ? ++moved : ++failed;
+    }
+    if (failed == 0 && libraryRoot.findChildFiles(juce::File::findFilesAndDirectories, false).isEmpty())
+        libraryRoot.deleteFile();
+    useLibraryFolder(target);
+    setStatus(failed == 0 ? "Library moved to " + target.getFullPathName()
+                          : "Moved " + juce::String(moved) + ", " + juce::String(failed) + " couldn't move - they're still in " + libraryRoot.getFullPathName());
+}
+
+void MainComponent::useLibraryFolder(const juce::File& folder)
+{
+    releaseBookIfOpen(libraryRoot);
+    libraryRoot = folder;
+    libraryRoot.createDirectory();
+    if (library != nullptr)
+        library->setRoot(libraryRoot);
+    saveSettings();
+    setStatus("Library: " + libraryRoot.getFullPathName());
+}
+
+void MainComponent::appCameBack()
+{
+    if (!engine.isDeviceOpen() || engine.isRecording() || engine.isPlaying())
+        return;
+    inputsChanged(engine.preferUsbInterface());
+}
+
+void MainComponent::inputsChanged(const juce::String& switchedTo)
+{
+    // Tracks on the default input move to the interface's mic channel (a Vocaster's IN 1 is a
+    // mix that includes playback, so recording it records the click).
+    const int moved = engine.applyPreferredInput();
+    rebuildTrackList(); // input pickers list the device's channels
+    const auto mic = engine.getInputChannelName(engine.getPreferredInputChannel());
+    if (switchedTo.isNotEmpty() || moved > 0)
+        setStatus((switchedTo.isNotEmpty() ? "Using " + switchedTo + " for recording and playback" : juce::String("Inputs updated"))
+                  + (mic.isNotEmpty() ? " - tracks record from its " + mic + " channel" : juce::String()));
+}
+
+void MainComponent::openAudioDevice()
+{
+    engine.openDevice(savedDeviceState.get());
+    const auto usb = engine.preferUsbInterface();
+    inputsChanged(usb);
+    repaint();
+}
+
+bool MainComponent::sessionHasRecordings() const
+{
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+        if (engine.getTrack(i)->getNumClips() > 0)
+            return true;
+    return false;
+}
+
+void MainComponent::applyMusicalTimeSettings()
+{
+    auto& mt = engine.getMusicalTime();
+
+    // Recorded audio stays at its speed: changing the grid under it moves it off the bars. Ask once.
+    {
+        const double wantTempo = std::round(juce::jlimit(20.0, 400.0, tempoEditor.getText().getDoubleValue()) * 10.0) / 10.0;
+        const auto sig = juce::StringArray::fromTokens(timeSigEditor.getText(), "/", "");
+        const int wantBeats = juce::jlimit(1, 32, sig[0].getIntValue());
+        const int wantUnit = juce::jlimit(1, 32, sig.size() > 1 ? sig[1].getIntValue() : mt.beatUnit);
+        const bool changes = std::abs(wantTempo - mt.tempoBpm) > 0.05 || wantBeats != mt.beatsPerMeasure || wantUnit != mt.beatUnit;
+        if (changes && !tempoUnlocked && sessionHasRecordings())
+        {
+            const auto wantedTempo = tempoEditor.getText(), wantedSig = timeSigEditor.getText();
+            refreshMusicalTimeEditors(); // put the old values back until confirmed
+            tapTimestamps.clear();
+            auto* alert = new juce::AlertWindow("Change tempo / time?",
+                                                "This song has recordings. They keep their speed, so they won't line up "
+                                                "with the new bars. Change it anyway?",
+                                                juce::MessageBoxIconType::NoIcon);
+            alert->addButton("Change anyway", 1);
+            alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+            placeAboveKeyboard(*alert);
+            alert->enterModalState(true, juce::ModalCallbackFunction::create(
+                [alert, sp = juce::Component::SafePointer<MainComponent>(this), wantedTempo, wantedSig](int result)
+                {
+                    std::unique_ptr<juce::AlertWindow> owned(alert);
+                    if (sp == nullptr || result != 1)
+                        return;
+                    sp->tempoUnlocked = true; // don't ask again for this song
+                    sp->tempoEditor.setText(wantedTempo, juce::dontSendNotification);
+                    sp->timeSigEditor.setText(wantedSig, juce::dontSendNotification);
+                    sp->applyMusicalTimeSettings();
+                }));
+            return;
+        }
+    }
+
+    const double rawTempo = juce::jlimit(20.0, 400.0, tempoEditor.getText().getDoubleValue());
+    mt.tempoBpm = std::round(rawTempo * 10.0) / 10.0; // round to the nearest tenth - no need for finer precision
+
+    // Parse "4/4"-style text; a missing/invalid denominator falls back to the current beatUnit
+    // rather than a hardcoded default, so a lone "3" (still mid-edit) doesn't reset it to 4.
+    const auto timeSigTokens = juce::StringArray::fromTokens(timeSigEditor.getText(), "/", "");
+    mt.beatsPerMeasure = juce::jlimit(1, 32, timeSigTokens[0].getIntValue());
+    mt.beatUnit = juce::jlimit(1, 32, timeSigTokens.size() > 1 ? timeSigTokens[1].getIntValue() : mt.beatUnit);
+
+    mt.songLengthMeasures = juce::jlimit(1, 100000, lengthEditor.getText().getIntValue());
+
+    // Reflect back any clamping, and keep the timeline's content width in sync with song length.
+    tempoEditor.setText(juce::String(mt.tempoBpm, 1), juce::dontSendNotification);
+    timeSigEditor.setText(juce::String(mt.beatsPerMeasure) + "/" + juce::String(mt.beatUnit), juce::dontSendNotification);
+    lengthEditor.setText(juce::String(mt.songLengthMeasures), juce::dontSendNotification);
+
+    timeline.relayout();
+}
+
+void MainComponent::tapTempoClicked()
+{
+    const double now = juce::Time::getMillisecondCounterHiRes();
+
+    // A gap this long isn't a slow beat - treat it as starting a fresh tap sequence.
+    if (!tapTimestamps.isEmpty() && (now - tapTimestamps.getLast()) > maxTapGapMs)
+        tapTimestamps.clear();
+
+    tapTimestamps.add(now);
+    if (tapTimestamps.size() > maxTapHistory)
+        tapTimestamps.remove(0);
+
+    if (tapTimestamps.size() < 2)
+        return; // need at least one interval to derive a tempo from
+
+    double totalIntervalMs = 0.0;
+    for (int i = 1; i < tapTimestamps.size(); ++i)
+        totalIntervalMs += tapTimestamps.getUnchecked(i) - tapTimestamps.getUnchecked(i - 1);
+    const double averageIntervalMs = totalIntervalMs / (tapTimestamps.size() - 1);
+
+    const double bpm = juce::jlimit(20.0, 400.0, 60000.0 / averageIntervalMs);
+    tempoEditor.setText(juce::String(bpm, 1), juce::dontSendNotification);
+    applyMusicalTimeSettings();
+}
+
+void MainComponent::refreshMusicalTimeEditors()
+{
+    const auto& mt = engine.getMusicalTime();
+    tempoEditor.setText(juce::String(mt.tempoBpm, 1), juce::dontSendNotification);
+    timeSigEditor.setText(juce::String(mt.beatsPerMeasure) + "/" + juce::String(mt.beatUnit), juce::dontSendNotification);
+    lengthEditor.setText(juce::String(mt.songLengthMeasures), juce::dontSendNotification);
+    timeline.relayout();
+}
+
+void MainComponent::showMobileSheet(const juce::String& title, std::unique_ptr<juce::Component> content)
+{
+    closeFx();
+    if (menuSheet != nullptr)
+        toggleTouchMenu();
+    mobileSheet = std::make_unique<MobileSheet>(title, std::move(content));
+    mobileSheet->onClose = [this] { juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp != nullptr) sp->closeMobileSheet(); }); };
+    mobileSheet->setBounds(getLocalBounds());
+    addAndMakeVisible(*mobileSheet);
+    mobileSheet->toFront(true);
+}
+
+void MainComponent::closeMobileSheet()
+{
+    mobileSheet.reset();
+}
+
+void MainComponent::placeAboveKeyboard(juce::Component& dialog)
+{
+    if (! Pixel::touchUi)
+        return;
+    // Phone keyboards cover the bottom half of a landscape screen; put text dialogs at the top.
+    if (auto* parent = dialog.getParentComponent())
+        dialog.setTopLeftPosition((parent->getWidth() - dialog.getWidth()) / 2, 8);
+    else if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+        dialog.setTopLeftPosition(display->userArea.getCentreX() - dialog.getWidth() / 2, display->userArea.getY() + 8);
+}
+
+bool MainComponent::handleBackButton()
+{
+    // Top-most first: open pop-up menus, modal dialogs, then our own overlays.
+    if (juce::PopupMenu::dismissAllActiveMenus())
+        return true;
+    if (auto* modal = juce::Component::getCurrentlyModalComponent())
+    {
+        modal->exitModalState(0); // 0 = Cancel for every AlertWindow here
+        return true;
+    }
+    if (mobileSheet != nullptr)
+    {
+        closeMobileSheet();
+        return true;
+    }
+    if (library != nullptr && library->isVisible() && library->handleBack())
+        return true;
+    if (menuSheet != nullptr)
+    {
+        toggleTouchMenu();
+        return true;
+    }
+    if (fxPopover != nullptr)
+    {
+        closeFx();
+        return true;
+    }
+    if (mixerOpen)
+    {
+        setMixerOpen(false);
+        return true;
+    }
+    // Never drop out of the app mid-take, and ask for a second Back within 2 s to leave.
+    if (engine.isRecording())
+        return true;
+    // From the deck, Back goes to the library (the start screen).
+    if (library == nullptr || !library->isVisible())
+    {
+        showLibrary();
+        return true;
+    }
+    const auto now = juce::Time::getMillisecondCounter();
+    if (now - lastBackPressMs > 2000)
+    {
+        lastBackPressMs = now;
+        setStatus("Press back again to close TapeDeck (unsaved work is autosaved)");
+        return true;
+    }
+    return false;
+}
+
+void MainComponent::appWentToBackground()
+{
+    if (uiTestMode || !sessionIsDirty() || engine.isRecording())
+        return;
+    if (currentSongFile != juce::File())
+        saveCurrentSong(); // library songs save themselves
+    else
+        autosaveTick(true);
+}
+
+void MainComponent::aboutClicked()
+{
+    if (Pixel::touchUi)
+    {
+        showMobileSheet("About", std::make_unique<AboutPanel>());
+        return;
+    }
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(new AboutPanel());
+    options.dialogTitle = "About TapeDeck";
+    options.dialogBackgroundColour = Theme::woodDark;
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+    options.launchAsync();
+}
+
+void MainComponent::settingsClicked()
+{
+    if (Pixel::touchUi)
+    {
+        showMobileSheet("Settings", std::make_unique<SettingsPanel>(engine));
+        return;
+    }
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(new SettingsPanel(engine));
+    options.dialogTitle = "Settings";
+    options.dialogBackgroundColour = Theme::woodDark;
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+    options.launchAsync();
+}
+
+void MainComponent::newProjectClicked()
+{
+    auto* alert = new juce::AlertWindow("New Project", "Enter a name for the new project:", juce::MessageBoxIconType::NoIcon);
+    alert->addTextEditor("name", "Untitled", "Project name:");
+    alert->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    placeAboveKeyboard(*alert);
+    alert->enterModalState(true, juce::ModalCallbackFunction::create([this, alert](int result)
+    {
+        std::unique_ptr<juce::AlertWindow> ownedAlert(alert);
+
+        if (result != 1)
+            return;
+
+        auto name = ownedAlert->getTextEditorContents("name").trim();
+        if (name.isEmpty())
+            name = "Untitled";
+
+        engine.stopRecording();
+        engine.stopPlayback();
+        engine.clearAllTracks();
+        engine.getMusicalTime() = MusicalTime{};
+        trackCounter = 0;
+
+        for (int i = 0; i < defaultTrackCount; ++i)
+            engine.addTrack("Track " + juce::String(++trackCounter));
+
+        projectName = name;
+        rebuildTrackList();
+        refreshMusicalTimeEditors();
+        projectNameLabel.setText(projectName.toUpperCase(), juce::dontSendNotification);
+        undoStack.clear();
+        redoStack.clear();
+
+        projectsFolder.createDirectory();
+        auto file = projectsFolder.getChildFile(juce::File::createLegalFileName(name)).withFileExtension("dawproj");
+        const bool ok = Project::save(engine, trackCounter, projectName, file);
+        if (ok)
+            markPersisted();
+        else
+            projectDirty = true;
+        setStatus(ok ? "Created " + file.getFileName() : "Created project (failed to save file)");
+        repaint();
+    }));
+}
+
+void MainComponent::updateMeters()
+{
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    const float elapsed = lastMeterUpdateMs > 0.0 ? (float) juce::jlimit(0.0, 0.25, (now - lastMeterUpdateMs) / 1000.0) : 0.0f;
+    lastMeterUpdateMs = now;
+
+    // Inputs are read once per tick (take() resets them), then shared by every track on that input.
+    float inputPeaks[AudioEngine::maxMeteredInputs];
+    for (int ch = 0; ch < AudioEngine::maxMeteredInputs; ++ch)
+        inputPeaks[ch] = engine.takeInputPeak(ch);
+
+    trackMeterBallistics.resize((size_t) engine.getNumTracks());
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+    {
+        auto* track = engine.getTrack(i);
+        float peak = track->getOutputMeter().take();
+
+        // Armed tracks show what's coming in on their input, playing or not - that's the level
+        // you set before recording.
+        if (track->isArmed() && juce::isPositiveAndBelow(track->getInputChannel(), AudioEngine::maxMeteredInputs))
+        {
+            peak = juce::jmax(peak, inputPeaks[track->getInputChannel()]);
+            if (track->isStereoInput() && track->getInputChannel() + 1 < AudioEngine::maxMeteredInputs)
+                peak = juce::jmax(peak, inputPeaks[track->getInputChannel() + 1]);
+        }
+
+        const float level = trackMeterBallistics[(size_t) i].update(peak, elapsed);
+        if (i < trackComponents.size())
+            trackComponents.getUnchecked(i)->setMeterLevel(level);
+        if (i < mixerComponents.size())
+            mixerComponents.getUnchecked(i)->setMeterLevel(level);
+    }
+
+    const float left = masterMeterBallistics[0].update(engine.takeMasterPeak(0), elapsed);
+    const float right = masterMeterBallistics[1].update(engine.takeMasterPeak(1), elapsed);
+    masterMixerComponent.setMeterLevel(juce::jmax(left, right));
+    repaint(masterMeterBounds);
+}
+
+void MainComponent::timerCallback()
+{
+    updateMeters();
+    autosaveTick(false);
+
+    if (Pixel::touchUi)
+    {
+        undoButton.setEnabled(!undoStack.empty());
+        redoButton.setEnabled(!redoStack.empty());
+    }
+
+    recordButton.setToggleState(engine.isRecording(), juce::dontSendNotification);
+    playButton.setToggleState(engine.isPlaying(), juce::dontSendNotification);
+    repaint(lcdBounds);
+
+    // Status bar (armed list, device info) changes rarely - refresh it a few times a second.
+    if (++statusRefreshCounter % 10 == 0)
+        repaint(statusBounds);
+}
+
+void MainComponent::copyRangeFromTrack(int trackIndex, double fromSeconds, double toSeconds, const juce::String& rangeDescription)
+{
+    auto* track = engine.getTrack(trackIndex);
+    if (track == nullptr)
+    {
+        setStatus("Copy: no track selected");
+        return;
+    }
+
+    // The clipboard holds clip references (source file + offset), never audio - pasting anywhere,
+    // any number of times, costs no disk space.
+    auto pieces = track->copyRange(fromSeconds, toSeconds);
+    if (pieces.isEmpty())
+    {
+        setStatus("Copy: no clip covers that range on " + track->getName());
+        return;
+    }
+
+    clipboardClips = std::move(pieces);
+    clipboardTrackIndex = trackIndex;
+    clipboardLength = toSeconds - fromSeconds;
+    clipboardOriginalEndSeconds = toSeconds;
+    hasClipboard = true;
+    setStatus("Copied " + rangeDescription + " from " + track->getName());
+}
+
+void MainComponent::splitAtPlayhead()
+{
+    if (engine.isRecording())
+        return;
+
+    // Grid-rigid: the cut lands on the nearest beat to the playhead, on every track with a clip
+    // there. The halves share the same audio, so the edit costs no disk space, and each half
+    // crossfades into the other's audio - playing them back sounds exactly like before the cut.
+    const auto& mt = engine.getMusicalTime();
+    const double at = mt.snapToBeat(engine.getPlayheadSeconds());
+
+    bool anyToSplit = false;
+    for (int t = 0; t < engine.getNumTracks() && !anyToSplit; ++t)
+        for (int c = 0; c < engine.getTrack(t)->getNumClips(); ++c)
+        {
+            const auto& clip = engine.getTrack(t)->getClip(c);
+            if (at > clip.startTime + 0.01 && at < clip.startTime + engine.getTrack(t)->getClipEffectiveLength(c) - 0.01)
+                anyToSplit = true;
+        }
+
+    if (!anyToSplit)
+    {
+        setStatus("Split: no clip under the playhead at " + mt.formatPosition(at));
+        return;
+    }
+
+    pushUndoSnapshot();
+    int count = 0;
+    for (int t = 0; t < engine.getNumTracks(); ++t)
+        count += engine.getTrack(t)->splitAt(at) ? 1 : 0;
+
+    timeline.rebuildClips();
+    setStatus("Split " + juce::String(count) + " clip" + (count == 1 ? "" : "s") + " at " + mt.formatPosition(at));
+}
+
+void MainComponent::pasteClipboardAt(Track& target, double atSeconds)
+{
+    for (auto clip : clipboardClips)
+    {
+        clip.startTime += atSeconds;
+        target.placeClip(std::move(clip));
+    }
+}
+
+void MainComponent::pasteOntoTrack(int targetTrackIndex)
+{
+    if (!hasClipboard)
+    {
+        setStatus("Paste: nothing copied yet");
+        return;
+    }
+
+    auto* targetTrack = engine.getTrack(targetTrackIndex);
+    if (targetTrack == nullptr)
+        return;
+
+    const auto& mt = engine.getMusicalTime();
+    const double pasteAt = pasteSnapToMeasure ? mt.snapToMeasure(engine.getPlayheadSeconds())
+                                               : mt.snapToBeat(engine.getPlayheadSeconds());
+
+    pushUndoSnapshot();
+    pasteClipboardAt(*targetTrack, pasteAt);
+
+    timeline.rebuildClips();
+    resized();
+    // Playhead to the end of the paste: paste again and the copies line up back to back.
+    if (!engine.isPlaying())
+        engine.setMarkerSeconds(pasteAt + clipboardLength);
+    setStatus("Pasted onto " + targetTrack->getName() + " at " + mt.formatPosition(pasteAt) + " - paste again to continue");
+}
+
+void MainComponent::copySelection()
+{
+    const int row = timeline.getSelectedTrackRow();
+    auto* track = engine.getTrack(row);
+    const auto& mt = engine.getMusicalTime();
+    if (track != nullptr && timeline.hasRangeSelection() && timeline.getSelectedClipIndex() < 0)
+    {
+        const auto range = timeline.getRangeSelection();
+        copyRangeFromTrack(row, range.getStart(), range.getEnd(), mt.formatPosition(range.getStart()) + "-" + mt.formatPosition(range.getEnd()));
+        return;
+    }
+    if (track != nullptr && juce::isPositiveAndBelow(timeline.getSelectedClipIndex(), track->getNumClips()))
+    {
+        const int c = timeline.getSelectedClipIndex();
+        const auto& clip = track->getClip(c);
+        const double end = clip.startTime + track->getClipEffectiveLength(c);
+        copyRangeFromTrack(row, clip.startTime, end,
+                           clip.getNumTakes() > 1 ? "a clip with " + juce::String(clip.getNumTakes()) + " takes" : juce::String("a clip"));
+        return;
+    }
+    if (track != nullptr && timeline.hasRangeSelection())
+    {
+        const auto range = timeline.getRangeSelection();
+        copyRangeFromTrack(row, range.getStart(), range.getEnd(), mt.formatPosition(range.getStart()) + "-" + mt.formatPosition(range.getEnd()));
+        return;
+    }
+    setStatus("Copy: tap a clip (or a track, then drag across the ruler) first");
+}
+
+void MainComponent::pasteSelection()
+{
+    const int row = timeline.getSelectedTrackRow() >= 0 ? timeline.getSelectedTrackRow() : clipboardTrackIndex;
+    pasteOntoTrack(row);
+}
+
+void MainComponent::deleteSelection(bool wholeClip)
+{
+    const int row = timeline.getSelectedTrackRow();
+    auto* track = engine.getTrack(row);
+    const int c = timeline.getSelectedClipIndex();
+    if (track == nullptr || !juce::isPositiveAndBelow(c, track->getNumClips()) || engine.isRecording())
+    {
+        setStatus("Delete: tap a clip first");
+        return;
+    }
+    pushUndoSnapshot();
+    auto& clip = track->getClip(c);
+    if (clip.getNumTakes() > 1 && !wholeClip)
+    {
+        const int take = clip.activeTake;
+        clip.removeTake(take);
+        setStatus("Deleted take " + juce::String(take + 1) + " on " + track->getName() + " (Ctrl+Z to undo)");
+    }
+    else
+    {
+        track->removeClip(c);
+        timeline.selectTrackRow(row);
+        setStatus("Deleted clip on " + track->getName() + " (Ctrl+Z to undo)");
+    }
+    timeline.rebuildClips();
+    resized();
+}
+
+void MainComponent::loopFillOntoTrack(int targetTrackIndex, bool varyTakes)
+{
+    if (!hasClipboard)
+    {
+        setStatus("Loop Fill: nothing copied yet");
+        return;
+    }
+
+    auto* targetTrack = engine.getTrack(targetTrackIndex);
+    if (targetTrack == nullptr || clipboardLength <= 0.0)
+        return;
+
+    const double songEnd = engine.getMusicalTime().songLengthSeconds();
+    double t = clipboardOriginalEndSeconds; // end of the copied range on the source track
+    int count = 0;
+
+    pushUndoSnapshot();
+
+    const auto original = clipboardClips;
+    while (t + clipboardLength <= songEnd + 0.001 && count < 10000)
+    {
+        if (varyTakes)
+        {
+            // Copy k plays the take k steps on from the copied one, so a looped section
+            // cycles through every take that was recorded.
+            for (int i = 0; i < clipboardClips.size(); ++i)
+            {
+                auto& c = clipboardClips.getReference(i);
+                if (c.getNumTakes() > 1)
+                    c.setActiveTake((original.getReference(i).activeTake + count + 1) % c.getNumTakes());
+            }
+        }
+        pasteClipboardAt(*targetTrack, t);
+        t += clipboardLength;
+        ++count;
+    }
+    clipboardClips = original;
+
+    timeline.rebuildClips();
+    resized();
+    setStatus("Loop-filled " + juce::String(count) + " cop" + (count == 1 ? "y" : "ies") + " onto " + targetTrack->getName());
+}
+
+void MainComponent::importFilesOntoTrack(const juce::StringArray& filePaths, int targetTrackIndex, double atSeconds)
+{
+    auto* targetTrack = engine.getTrack(targetTrackIndex);
+    if (targetTrack == nullptr)
+    {
+        setStatus("Drop onto a track row to import");
+        return;
+    }
+
+    pushUndoSnapshot();
+
+    double t = atSeconds;
+    int importedCount = 0;
+
+    for (auto& path : filePaths)
+    {
+        juce::File file(path);
+        if (!file.existsAsFile())
+            continue;
+
+        if (!engine.importAudioFileOntoTrack(file, targetTrackIndex, t, recordingsFolder))
+            continue;
+
+        ++importedCount;
+        // Place any further dropped files back-to-back after this one, rather than stacked on top.
+        t += targetTrack->getClipEffectiveLength(targetTrack->getNumClips() - 1);
+    }
+
+    timeline.rebuildClips();
+    resized();
+
+    setStatus(importedCount > 0
+                   ? "Imported " + juce::String(importedCount) + " file" + (importedCount == 1 ? "" : "s") + " onto " + targetTrack->getName()
+                   : "Import failed - unsupported or unreadable file(s)");
+}
+
+void MainComponent::saveClicked()
+{
+    if (currentSongFile != juce::File())
+    {
+        saveCurrentSong();
+        return;
+    }
+   #if JUCE_ANDROID || JUCE_IOS
+    // Mobile: no file dialogs (Android's return content URIs, not paths). Projects live in the
+    // app's own "TapeDeck Projects" folder, one file per project name.
+    projectsFolder.createDirectory();
+    const auto file = projectsFolder.getChildFile(juce::File::createLegalFileName(projectName.isEmpty() ? "Untitled" : projectName) + ".dawproj");
+    const bool ok = Project::save(engine, trackCounter, projectName, file);
+    if (ok)
+        markPersisted();
+    setStatus(ok ? "Saved " + file.getFileNameWithoutExtension() : "Failed to save " + file.getFileName());
+    repaint();
+   #else
+    chooser = std::make_unique<juce::FileChooser>("Save Project", projectsFolder, "*.dawproj");
+
+    auto browserFlags = juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting;
+
+    chooser->launchAsync(browserFlags, [this](const juce::FileChooser& fc)
+    {
+        auto file = fc.getResult();
+        if (file == juce::File{})
+            return;
+
+        if (file.getFileExtension().isEmpty())
+            file = file.withFileExtension("dawproj");
+
+        const bool ok = Project::save(engine, trackCounter, projectName, file);
+        if (ok)
+            markPersisted();
+
+        setStatus(ok ? "Saved " + file.getFileName() : "Failed to save " + file.getFileName());
+        repaint();
+    });
+   #endif
+}
+
+void MainComponent::loadProjectFile(const juce::File& file)
+{
+    tempoUnlocked = false;
+    engine.stopRecording();
+    engine.stopPlayback();
+
+    if (Project::load(engine, trackCounter, projectName, file))
+    {
+        engine.applyPreferredInput(); // IN 1 on a Vocaster is a playback mix: use its mic
+        rebuildTrackList();
+        refreshMusicalTimeEditors();
+        projectNameLabel.setText(projectName.toUpperCase(), juce::dontSendNotification);
+        undoStack.clear();
+        redoStack.clear();
+        markPersisted();
+        setStatus("Loaded " + file.getFileNameWithoutExtension());
+        repaint();
+    }
+    else
+    {
+        setStatus("Failed to load " + file.getFileName());
+    }
+}
+
+void MainComponent::loadClicked()
+{
+   #if JUCE_ANDROID || JUCE_IOS
+    // Mobile: pick from the projects saved in the app's folder, newest first.
+    auto files = projectsFolder.findChildFiles(juce::File::findFiles, false, "*.dawproj");
+    std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b)
+              { return a.getLastModificationTime() > b.getLastModificationTime(); });
+
+    if (files.isEmpty())
+    {
+        setStatus("No saved projects yet - File > Save first");
+        return;
+    }
+
+    juce::PopupMenu menu;
+    for (int i = 0; i < files.size(); ++i)
+        menu.addItem(i + 1, files[i].getFileNameWithoutExtension() + "   (" + files[i].getLastModificationTime().formatted("%d %b %H:%M") + ")");
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(Pixel::touchUi ? static_cast<juce::Component*>(&menuButton) : &menuBarComponent), [this, files](int result)
+    {
+        if (result > 0)
+            loadProjectFile(files[result - 1]);
+    });
+   #else
+    chooser = std::make_unique<juce::FileChooser>("Load Project", projectsFolder, "*.dawproj");
+
+    auto browserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+
+    chooser->launchAsync(browserFlags, [this](const juce::FileChooser& fc)
+    {
+        auto file = fc.getResult();
+        if (file != juce::File{})
+            loadProjectFile(file);
+    });
+   #endif
+}
+
+void MainComponent::exportClicked()
+{
+    auto* alert = new juce::AlertWindow("Export mixdown", "Render bars (inclusive start, exclusive end) to a WAV file.",
+                                        juce::MessageBoxIconType::NoIcon);
+    alert->addTextEditor("start", juce::String(exportStartMeasure), "From bar:");
+    alert->addTextEditor("end", juce::String(exportEndMeasure), "To bar:");
+    alert->getTextEditor("start")->setInputRestrictions(6, "0123456789");
+    alert->getTextEditor("end")->setInputRestrictions(6, "0123456789");
+    alert->addButton("Export...", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    placeAboveKeyboard(*alert);
+    alert->enterModalState(true, juce::ModalCallbackFunction::create([this, alert](int result)
+    {
+        std::unique_ptr<juce::AlertWindow> ownedAlert(alert);
+        if (result != 1)
+            return;
+
+        exportStartMeasure = juce::jmax(1, ownedAlert->getTextEditorContents("start").getIntValue());
+        exportEndMeasure = juce::jmax(1, ownedAlert->getTextEditorContents("end").getIntValue());
+
+        const auto& mt = engine.getMusicalTime();
+        const double start = mt.positionToSeconds(exportStartMeasure, 1, 1);
+        const double end = mt.positionToSeconds(exportEndMeasure, 1, 1);
+        if (end <= start)
+        {
+            setStatus("Export range invalid: end bar must be after start bar");
+            return;
+        }
+
+        exportRange(start, end);
+    }));
+}
+
+void MainComponent::exportRange(double start, double end)
+{
+   #if JUCE_ANDROID || JUCE_IOS
+    // Mobile: render into the app's "TapeDeck Exports" folder, then hand it to the system share
+    // sheet (Drive, messaging apps, Files...) - there's no desktop-style save dialog.
+    const auto exports = recordingsFolder.getSiblingFile("TapeDeck Exports");
+    exports.createDirectory();
+    renderExport(exports.getChildFile(juce::File::createLegalFileName(projectName.isEmpty() ? "Untitled" : projectName)
+                                      + juce::Time::getCurrentTime().formatted(" %Y-%m-%d %H%M") + ".wav"),
+                 start, end, true);
+   #else
+    chooser = std::make_unique<juce::FileChooser>("Export Mix", recordingsFolder, "*.wav");
+
+    auto browserFlags = juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting;
+
+    chooser->launchAsync(browserFlags, [this, start, end](const juce::FileChooser& fc)
+    {
+        auto file = fc.getResult();
+        if (file == juce::File{})
+            return;
+
+        if (file.getFileExtension().isEmpty())
+            file = file.withFileExtension("wav");
+
+        renderExport(file, start, end, false);
+    });
+   #endif
+}
+
+void MainComponent::setLyricsOpen(bool open)
+{
+   #if JUCE_ANDROID || JUCE_IOS
+    juce::ignoreUnused(open);
+   #else
+    if (open == (lyricsSheet != nullptr))
+        return;
+    if (open)
+    {
+        juce::Component::SafePointer<MainComponent> sp(this);
+        lyricsSheet = std::make_unique<LyricsSheet>([sp] { return sp != nullptr ? sp->currentSongFile : juce::File(); }, libraryRoot,
+                                                    lyricsRootOverride != juce::File() ? lyricsRootOverride : InkWellLink::root());
+        addAndMakeVisible(*lyricsSheet);
+    }
+    else
+    {
+        lyricsSheet.reset();
+    }
+    if (!uiTestMode)
+        if (auto* s = appProperties.getUserSettings())
+            s->setValue("lyricsOpen", open);
+    resized();
+   #endif
+}
+
+void MainComponent::otherDawExportClicked(int kind)
+{
+   #if !(JUCE_ANDROID || JUCE_IOS)
+    if (engine.getNumTracks() == 0)
+    {
+        setStatus("Nothing to export");
+        return;
+    }
+    if (engine.isRecording())
+        stopClicked();
+
+    // Pick the folder the export goes into (like a DAW's own Save As).
+    static const char* titles[] = { "Export Ableton Live Set - choose where to put the project folder",
+                                    "Export for Bitwig / Studio One / Cubase - choose where to save the .dawproject",
+                                    "Export stems for Logic / Pro Tools / any DAW - choose where to put the stems folder" };
+    const auto start = abletonExportFolder.isDirectory() ? abletonExportFolder
+                                                         : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    chooser = std::make_unique<juce::FileChooser>(titles[juce::jlimit(0, 2, kind)], start);
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                         [this, kind](const juce::FileChooser& fc)
+    {
+        const auto parent = fc.getResult();
+        if (parent == juce::File{} || !parent.isDirectory())
+            return;
+        abletonExportFolder = parent;
+        exportOtherDawTo(kind, parent, true);
+    });
+   #else
+    juce::ignoreUnused(kind);
+   #endif
+}
+
+void MainComponent::exportOtherDawTo(int kind, const juce::File& parentFolder, bool inBackground)
+{
+    auto snapshot = std::make_shared<AbletonExport::Snapshot>(AbletonExport::snapshot(engine, projectName));
+    const auto target = kind == OtherDaw::ableton    ? AbletonExport::projectFolderFor(parentFolder, snapshot->name)
+                      : kind == OtherDaw::dawProject ? DawExport::dawProjectFileFor(parentFolder, snapshot->name)
+                                                     : DawExport::stemsFolderFor(parentFolder, snapshot->name);
+    auto job = [this, snapshot, target, kind]
+    {
+        auto& pool = engine.getPool();
+        auto open = [&pool](int source) { return std::make_pair(pool.createExtraReader(source), pool.getLengthSeconds(source)); };
+        if (kind == OtherDaw::ableton)
+        {
+            const auto r = AbletonExport::write(*snapshot, open, target);
+            return DawExport::Result{ r.ok, r.message, r.setFile, r.clips };
+        }
+        return kind == OtherDaw::dawProject ? DawExport::writeDawProject(*snapshot, open, target)
+                                            : DawExport::writeStems(*snapshot, open, target);
+    };
+    static const char* names[] = { "Ableton Live Set", "DAWproject", "stems" };
+    const juce::String name = names[juce::jlimit(0, 2, kind)];
+
+    if (!inBackground)
+    {
+        const auto r = job();
+        setStatus(r.message);
+        static const char* tags[] = { "ABLETON_EXPORT", "DAWPROJECT_EXPORT", "STEMS_EXPORT" };
+        std::cout << tags[juce::jlimit(0, 2, kind)] << (r.ok ? "_OK " : "_FAIL ") << r.message << " -> " << r.output.getFullPathName() << std::endl;
+        return;
+    }
+
+    setStatus("Exporting " + name + "...");
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+    exportThreadPool.addJob([job, safeThis, kind, name]
+    {
+        const auto r = job();
+        juce::MessageManager::callAsync([safeThis, r, kind, name]
+        {
+            if (safeThis == nullptr)
+                return;
+            static const char* next[] = { " - open the .als in Live", " - open it in Bitwig, Studio One or Cubase",
+                                          " - Read Me.txt inside says how to bring them into Logic or Pro Tools" };
+            safeThis->setStatus(r.ok ? r.message + next[juce::jlimit(0, 2, kind)] : name + " export failed: " + r.message);
+            if (r.ok)
+                r.output.revealToUser();
+        });
+    });
+}
+
+void MainComponent::renderExport(const juce::File& file, double start, double end, bool shareWhenDone)
+{
+    exportButton.setEnabled(false);
+    setStatus("Exporting " + file.getFileName() + "...");
+
+    // Render on a background thread so a long export doesn't freeze the UI. The job accesses
+    // `engine` via `this`, which is safe because ~MainComponent() blocks on
+    // exportThreadPool.removeAllJobs() before any member (including engine) is torn down.
+    // The completion callback instead uses a SafePointer, since it's queued via callAsync and
+    // could in principle run after this component is gone.
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+
+    exportThreadPool.addJob([this, safeThis, file, start, end, shareWhenDone]
+    {
+        const bool ok = engine.exportToFile(file, start, end);
+
+        juce::MessageManager::callAsync([safeThis, ok, file, shareWhenDone]
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->setStatus(ok ? "Exported " + file.getFileName() : "Export failed");
+            safeThis->exportButton.setEnabled(true);
+
+            if (ok && shareWhenDone)
+                safeThis->shareBox = juce::ContentSharer::shareFilesScoped({juce::URL(file)}, [](bool, const juce::String&) {}, safeThis.getComponent());
+        });
+    });
+}
+
+void MainComponent::updateTrackPage(bool rebuild)
+{
+    const bool portrait = Pixel::touchUi && getHeight() > getWidth() && getWidth() > 0;
+    if (!portrait || engine.getNumTracks() == 0)
+    {
+        trackPage.reset();
+        return;
+    }
+    if (trackPage != nullptr && !rebuild && trackPage->getTrackIndex() == pageTrackIndex)
+    {
+        trackPage->setBounds(getLocalBounds());
+        return;
+    }
+    closeFx();
+    pageTrackIndex = juce::jlimit(0, engine.getNumTracks() - 1, pageTrackIndex);
+    trackPage = std::make_unique<TrackPage>(engine, pageTrackIndex);
+    juce::Component::SafePointer<MainComponent> sp(this);
+    trackPage->onShowTrack = [sp](int i)
+    {
+        // Rebuilding destroys the page whose button is calling us: do it on the next message.
+        juce::MessageManager::callAsync([sp, i] { if (sp) { sp->pageTrackIndex = i; sp->updateTrackPage(true); } });
+    };
+    trackPage->onRtz = [sp] { if (sp) sp->returnToStartClicked(); };
+    trackPage->onPlayPause = [sp] { if (sp) { if (sp->engine.isPlaying()) sp->pauseClicked(); else sp->playClicked(); } };
+    trackPage->onStop = [sp] { if (sp) sp->stopClicked(); };
+    trackPage->onRecord = [sp] { if (sp) sp->recordClicked(); };
+    trackPage->getCounterText = [sp]
+    {
+        if (!sp) return juce::String();
+        const auto pos = sp->engine.getMusicalTime().secondsToPosition(sp->engine.getPlayheadSeconds());
+        return juce::String(pos.measure).paddedLeft('0', 3) + "." + juce::String(pos.beat) + "." + juce::String(pos.tick);
+    };
+    trackPage->getClockText = [sp]
+    {
+        if (!sp) return juce::String();
+        const double s = std::abs(sp->engine.getPlayheadSeconds());
+        return juce::String((int) (s / 60.0)).paddedLeft('0', 2) + ":" + juce::String(std::fmod(s, 60.0), 1).paddedLeft('0', 4);
+    };
+    trackPage->getMeterLevel = [sp]
+    {
+        if (!sp || sp->pageTrackIndex >= (int) sp->trackMeterBallistics.size()) return 0.0f;
+        return sp->trackMeterBallistics[(size_t) sp->pageTrackIndex].position;
+    };
+    trackPage->setBounds(getLocalBounds());
+    addAndMakeVisible(*trackPage);
+    // Library / settings / dialogs stay above the page.
+    if (library != nullptr && library->isVisible())
+        library->toFront(false);
+    if (mobileSheet != nullptr)
+        mobileSheet->toFront(false);
+    if (splash != nullptr)
+        splash->toFront(false);
+}
+
+void MainComponent::rebuildTrackList()
+{
+    // An open FX popover points at a MixerChannel that may be about to be destroyed.
+    closeFx();
+
+    trackComponents.clear();
+    mixerComponents.clear();
+
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+    {
+        auto* track = engine.getTrack(i);
+        auto* header = trackComponents.add(new TrackComponent(*track, i, engine));
+        headerHolder.addAndMakeVisible(header);
+        header->onDelete = [this, i] { deleteTrackClicked(i); };
+        header->onFx = [this, i](juce::Component& anchor) { showFxForTrack(i, anchor); };
+
+        auto* strip = mixerComponents.add(new MixerChannelComponent(track->getMixer(), track->getName(), Theme::trackColour(i)));
+        mixerHolder.addAndMakeVisible(strip);
+    }
+
+    hasClipboard = false;
+
+    timeline.rebuildClips();
+    resized();
+    updateTrackPage(true); // its Track* may be gone (delete / undo / load)
+    repaint();
+}
+
+// ============================================================================ library
+
+void MainComponent::showLibrary()
+{
+    if (library != nullptr && library->isVisible())
+        return;
+    leaveSessionThen([sp = juce::Component::SafePointer<MainComponent>(this)]
+    {
+        if (sp == nullptr)
+            return;
+        auto& self = *sp;
+        self.closeFx();
+        if (self.menuSheet != nullptr)
+            self.toggleTouchMenu();
+        self.setMixerOpen(false);
+        if (self.library == nullptr)
+        {
+            self.library = std::make_unique<LibraryComponent>(self.libraryRoot, self.projectsFolder);
+            self.library->onOpenSong = [sp](const Library::Book& b, int i) { if (sp) sp->openLibrarySong(b, i); };
+            self.library->onOpenLoose = [sp](const juce::File& f) { if (sp) sp->openLooseProject(f); };
+            self.library->onSend = [sp](const Library::Book& b, int i) { if (sp) sp->sendBook(b, i); };
+            self.library->onImport = [sp] { if (sp) sp->importPackClicked(); };
+            self.library->onSettings = [sp] { if (sp) sp->settingsClicked(); };
+            self.library->onAbout = [sp] { if (sp) sp->aboutClicked(); };
+            self.library->onOpenFolder = [sp]
+            {
+                if (sp == nullptr) return;
+                sp->libraryRoot.createDirectory();
+                sp->libraryRoot.startAsProcess(); // opens it in Explorer / Finder
+            };
+            self.library->onChangeFolder = [sp] { if (sp) sp->changeLibraryFolder(); };
+            self.library->onBackToSong = [sp] { if (sp) sp->hideLibrary(); };
+            self.library->onBookChanging = [sp](const Library::Book& b) { if (sp) sp->releaseBookIfOpen(b.folder); };
+            self.library->onSongFeelChanging = [sp](const Library::Book& b, int i)
+            {
+                if (sp && sp->currentSongFile == b.songProject(i) && sp->sessionIsDirty())
+                    sp->saveCurrentSong();
+            };
+            self.library->onSongFeelChanged = [sp](const Library::Book& b, int i)
+            {
+                if (!sp || sp->currentSongFile != b.songProject(i))
+                    return;
+                auto& mt = sp->engine.getMusicalTime();
+                mt.tempoBpm = b.songTempo(i);
+                mt.beatsPerMeasure = b.songBeats(i);
+                mt.beatUnit = b.songUnit(i);
+                sp->refreshMusicalTimeEditors();
+            };
+            self.library->placeDialog = [sp](juce::Component& c) { if (sp) sp->placeAboveKeyboard(c); };
+            self.addChildComponent(*self.library);
+        }
+        else
+            self.library->reload();
+        self.library->setCanGoBack(self.currentSongFile != juce::File(), self.currentSongTitle);
+        self.library->setBounds(self.getLocalBounds());
+        self.library->setVisible(true);
+        self.library->toFront(true);
+        if (self.mobileSheet != nullptr)
+            self.mobileSheet->toFront(true);
+        if (self.splash != nullptr)
+            self.splash->toFront(false);
+    });
+}
+
+void MainComponent::hideLibrary()
+{
+    if (library != nullptr)
+        library->setVisible(false);
+    grabKeyboardFocus();
+}
+
+void MainComponent::saveCurrentSong()
+{
+    if (currentSongFile == juce::File())
+        return;
+    currentSongFile.getParentDirectory().createDirectory();
+    const bool ok = Project::save(engine, trackCounter, projectName, currentSongFile);
+    if (ok)
+    {
+        markPersisted();
+        // The book's "edited" date, and the song's tempo tag as it is now.
+        Library::Book book;
+        if (Library::loadBook(currentSongFile.getParentDirectory().getParentDirectory(), book))
+        {
+            const auto& mt = engine.getMusicalTime();
+            for (int i = 0; i < (int) book.songs.size(); ++i)
+                if (book.songProject(i) == currentSongFile)
+                {
+                    auto& s = book.songs[(size_t) i];
+                    const bool same = std::abs(mt.tempoBpm - book.tempo) < 0.05 && mt.beatsPerMeasure == book.beatsPerMeasure && mt.beatUnit == book.beatUnit;
+                    s.tempo = same ? 0.0 : mt.tempoBpm;
+                    s.beatsPerMeasure = same ? 0 : mt.beatsPerMeasure;
+                    s.beatUnit = same ? 0 : mt.beatUnit;
+                }
+            book.modified = juce::Time::getCurrentTime();
+            Library::saveBook(book);
+        }
+    }
+    setStatus(ok ? "Saved " + currentSongTitle : "Failed to save " + currentSongTitle);
+    repaint();
+}
+
+void MainComponent::leaveSessionThen(std::function<void()> next)
+{
+    if (engine.isRecording())
+        engine.stopRecording();
+    if (!sessionIsDirty() || uiTestMode)
+    {
+        next();
+        return;
+    }
+    if (currentSongFile != juce::File())
+    {
+        saveCurrentSong(); // songs in the library save themselves
+        next();
+        return;
+    }
+
+    // A loose session with unsaved work: keep it as a new single, or let it go.
+    auto* alert = new juce::AlertWindow("Keep this session?",
+                                        "It isn't in the library yet. Keep it as a new single on the shelf?",
+                                        juce::MessageBoxIconType::NoIcon);
+    alert->addButton("Keep as single", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    alert->addButton("Discard", 2);
+    alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    alert->enterModalState(true, juce::ModalCallbackFunction::create(
+        [sp = juce::Component::SafePointer<MainComponent>(this), alert, next](int result)
+        {
+            std::unique_ptr<juce::AlertWindow> owned(alert);
+            if (sp == nullptr || result == 0)
+                return;
+            if (result == 1)
+            {
+                const auto& mt = sp->engine.getMusicalTime();
+                const auto title = sp->projectName.isNotEmpty() ? sp->projectName : juce::String("Untitled");
+                auto book = Library::create(sp->libraryRoot, title, Library::Kind::single, 1, 0,
+                                            mt.tempoBpm, mt.beatsPerMeasure, mt.beatUnit);
+                sp->currentSongFile = book.songProject(0);
+                sp->currentSongTitle = book.songs[0].title;
+                sp->saveCurrentSong(); // audio stays where it was recorded; SEND packs it in
+            }
+            else
+                sp->markPersisted(); // discarded: nothing to recover later
+            next();
+        }));
+}
+
+void MainComponent::releaseBookIfOpen(const juce::File& bookFolder)
+{
+    if (currentSongFile == juce::File() || !currentSongFile.isAChildOf(bookFolder))
+        return;
+    // Its audio is memory-mapped; Windows won't move or delete mapped files.
+    if (sessionIsDirty())
+        saveCurrentSong();
+    engine.resetSession();
+    engine.getMusicalTime() = MusicalTime{};
+    trackCounter = 0;
+    for (int i = 0; i < defaultTrackCount; ++i)
+        engine.addTrack("Track " + juce::String(++trackCounter));
+    currentSongFile = juce::File();
+    currentSongTitle = {};
+    projectName = "Untitled";
+    recordingsFolder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Recordings");
+    projectNameLabel.setText(projectName.toUpperCase(), juce::dontSendNotification);
+    undoStack.clear();
+    redoStack.clear();
+    rebuildTrackList();
+    refreshMusicalTimeEditors();
+    markPersisted();
+    if (library != nullptr)
+        library->setCanGoBack(false);
+}
+
+void MainComponent::openLibrarySong(const Library::Book& book, int songIndex)
+{
+    if (songIndex < 0 || songIndex >= (int) book.songs.size())
+        return;
+    const auto target = book.songProject(songIndex);
+    if (target == currentSongFile)
+    {
+        hideLibrary();
+        return;
+    }
+    if (currentSongFile != juce::File() && sessionIsDirty())
+        saveCurrentSong();
+
+    engine.resetSession();
+    undoStack.clear();
+    redoStack.clear();
+    recordingsFolder = book.songAudio(songIndex);
+    recordingsFolder.createDirectory();
+
+    const auto& song = book.songs[(size_t) songIndex];
+    bool loaded = false;
+    if (target.existsAsFile())
+        loaded = Project::load(engine, trackCounter, projectName, target) && engine.getNumTracks() > 0;
+    if (!loaded)
+    {
+        auto& mt = engine.getMusicalTime();
+        mt = MusicalTime{};
+        mt.tempoBpm = book.songTempo(songIndex);
+        mt.beatsPerMeasure = book.songBeats(songIndex);
+        mt.beatUnit = book.songUnit(songIndex);
+        trackCounter = 0;
+        for (int i = 0; i < defaultTrackCount; ++i)
+            engine.addTrack("Track " + juce::String(++trackCounter));
+    }
+    currentSongFile = target;
+    currentSongTitle = song.title;
+    tempoUnlocked = false;
+    projectName = song.title;
+    projectNameLabel.setText((book.title + "  -  " + song.title).toUpperCase(), juce::dontSendNotification);
+    engine.applyPreferredInput(); // IN 1 on a Vocaster is a playback mix: use its mic
+    rebuildTrackList();
+    refreshMusicalTimeEditors();
+    markPersisted();
+    hideLibrary();
+    setStatus("Opened " + song.title + " (" + book.title + ")");
+    repaint();
+}
+
+void MainComponent::openLooseProject(const juce::File& file)
+{
+    engine.resetSession();
+    currentSongFile = juce::File();
+    currentSongTitle = {};
+    recordingsFolder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Recordings");
+    loadProjectFile(file);
+    hideLibrary();
+}
+
+void MainComponent::sendBook(const Library::Book& book, int songIndex)
+{
+    if (currentSongFile != juce::File() && currentSongFile.isAChildOf(book.folder) && sessionIsDirty())
+        saveCurrentSong();
+
+    const auto exports = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Exports");
+    auto name = book.title;
+    if (songIndex >= 0 && songIndex < (int) book.songs.size())
+        name += " - " + book.songs[(size_t) songIndex].title;
+    const auto dest = exports.getChildFile(juce::File::createLegalFileName(name) + ".tdbook");
+    setStatus("Packing " + name + "...");
+
+    // Reload from disk so the pack has the latest titles.
+    Library::Book fresh;
+    if (!Library::loadBook(book.folder, fresh))
+        fresh = book;
+    const auto error = Library::pack(fresh, dest, songIndex);
+    if (error.isNotEmpty())
+    {
+        setStatus("Send failed: " + error);
+        return;
+    }
+    const auto mb = dest.getSize() / (1024.0 * 1024.0);
+    setStatus("Packed " + dest.getFileName() + " (" + juce::String(mb, 1) + " MB)");
+   #if JUCE_ANDROID || JUCE_IOS
+    shareBox = juce::ContentSharer::shareFilesScoped({juce::URL(dest)}, [](bool, const juce::String&) {}, this);
+   #else
+    dest.revealToUser();
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "Ready to send",
+        dest.getFileName() + " (" + juce::String(mb, 1) + " MB) is in Documents\\TapeDeck Exports.\n\n"
+        "Copy it to your phone (USB, Quick Share, Drive...) and open it with IMPORT in TapeDeck's library.");
+   #endif
+}
+
+void MainComponent::importPackClicked()
+{
+    chooser = std::make_unique<juce::FileChooser>("Import a TapeDeck book",
+                                                  juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
+                                                  Pixel::touchUi ? "*" : "*.tdbook");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                         [sp = juce::Component::SafePointer<MainComponent>(this)](const juce::FileChooser& fc)
+    {
+        if (sp == nullptr)
+            return;
+        const auto url = fc.getURLResult();
+        if (url.isEmpty())
+            return;
+        // Mobile: the picker is portrait - let the rotation back settle before prompting.
+        auto importLater = [sp](juce::File f)
+        {
+            juce::Timer::callAfterDelay(Pixel::touchUi ? 900 : 0, [sp, f] { if (sp != nullptr) sp->importPackFile(f); });
+        };
+        if (url.isLocalFile())
+        {
+            importLater(url.getLocalFile());
+            return;
+        }
+        // Android hands back a content:// URI: copy it somewhere we can unzip it from.
+        const auto temp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("import.tdbook");
+        temp.deleteFile();
+        std::unique_ptr<juce::InputStream> in(url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)));
+        juce::FileOutputStream out(temp);
+        if (in == nullptr || !out.openedOk() || out.writeFromInputStream(*in, -1) <= 0)
+        {
+            sp->setStatus("Couldn't read that file");
+            return;
+        }
+        out.flush();
+        importLater(temp);
+    });
+}
+
+void MainComponent::importPackFile(const juce::File& packFile)
+{
+    showLibrary();
+    auto info = Library::inspect(packFile, libraryRoot);
+    if (!info.valid)
+    {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "Can't import", info.error);
+        return;
+    }
+
+    auto doImport = [sp = juce::Component::SafePointer<MainComponent>(this), packFile, info]
+    {
+        if (sp == nullptr)
+            return;
+        if (info.existingFolder.isDirectory())
+            sp->releaseBookIfOpen(info.existingFolder);
+        juce::File placed;
+        const auto error = Library::importPack(packFile, sp->libraryRoot, &placed);
+        if (error.isNotEmpty())
+        {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "Import failed", error);
+            return;
+        }
+        if (sp->library != nullptr)
+            sp->library->reload(info.book.id);
+        sp->setStatus((info.existingFolder.isDirectory() ? "Updated " : "Added ") + info.book.title);
+    };
+
+    if (!info.existingFolder.isDirectory())
+    {
+        doImport();
+        return;
+    }
+
+    auto message = "\"" + info.book.title + "\" is already on your shelf.\n\nThe " + juce::String((int) info.book.songs.size())
+                 + (info.book.songs.size() == 1 ? " song" : " songs") + " in the file replace the same songs here; other songs are kept. "
+                 "A backup of the book is made first.";
+    if (info.newerHere > 0)
+        message += "\n\nCareful: " + juce::String(info.newerHere) + (info.newerHere == 1 ? " song here was" : " songs here were")
+                 + " changed more recently than the file.";
+    auto* alert = new juce::AlertWindow("Update " + info.book.title + "?", message, juce::MessageBoxIconType::NoIcon);
+    alert->addButton("Update", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    alert->enterModalState(true, juce::ModalCallbackFunction::create([alert, doImport](int result)
+    {
+        std::unique_ptr<juce::AlertWindow> owned(alert);
+        if (result == 1)
+            doImport();
+    }));
+}
+
+juce::StringArray MainComponent::getMenuBarNames()
+{
+    return {"File", "Edit", "Track", "View", "Help"};
+}
+
+juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce::String&)
+{
+    juce::PopupMenu menu;
+
+    if (topLevelMenuIndex == 0)
+    {
+        menu.addItem(6, "Library   (Ctrl+L)");
+        menu.addItem(1, "New Single...   (Ctrl+N)");
+        menu.addItem(2, currentSongFile != juce::File() ? "Save Song   (Ctrl+S)" : "Save Project...   (Ctrl+S)");
+       #if !(JUCE_ANDROID || JUCE_IOS)
+        menu.addItem(3, "Open Project File...   (Ctrl+O)");
+       #endif
+        menu.addItem(7, "Import Book (.tdbook)...");
+        menu.addSeparator();
+        menu.addItem(4, "Export Mixdown...   (Ctrl+E)");
+       #if !(JUCE_ANDROID || JUCE_IOS)
+        juce::PopupMenu other;
+        other.addItem(8, "Ableton Live Set (.als)...");
+        other.addItem(9, "Logic / Pro Tools / any DAW (stems)...");
+        other.addItem(10, "Bitwig / Studio One / Cubase (.dawproject)...");
+        menu.addSubMenu("Export to Another DAW", other);
+       #endif
+        menu.addSeparator();
+        menu.addItem(5, "Settings...");
+    }
+    else if (topLevelMenuIndex == 1)
+    {
+        menu.addItem(20, "Undo   (Ctrl+Z)", !undoStack.empty());
+
+        menu.addItem(21, "Redo   (Ctrl+Shift+Z)", !redoStack.empty());
+        menu.addSeparator();
+        menu.addItem(22, "Copy   (Ctrl+C)");
+        menu.addItem(11, "Paste at playhead   (Ctrl+V)", hasClipboard);
+        menu.addItem(24, "Delete clip / take   (Del)", timeline.getSelectedClipIndex() >= 0);
+        menu.addSeparator();
+        menu.addItem(12, "Loop Fill to End", hasClipboard);
+        menu.addItem(13, "Loop Fill - vary takes", hasClipboard);
+    }
+    else if (topLevelMenuIndex == 2)
+    {
+        menu.addItem(30, "Add Track");
+        juce::PopupMenu del;
+        for (int i = 0; i < engine.getNumTracks(); ++i)
+            del.addItem(100 + i, engine.getTrack(i)->getName());
+        menu.addSubMenu("Delete Track", del, engine.getNumTracks() > 0);
+    }
+    else if (topLevelMenuIndex == 3)
+    {
+        menu.addItem(40, "Mixer   (Tab)", true, mixerOpen);
+       #if !(JUCE_ANDROID || JUCE_IOS)
+        menu.addItem(43, "Lyrics from InkWell   (Ctrl+Shift+L)", true, lyricsSheet != nullptr);
+       #endif
+        menu.addSeparator();
+        menu.addItem(41, "Zoom In   (Ctrl+=)");
+        menu.addItem(42, "Zoom Out   (Ctrl+-)");
+    }
+    else if (topLevelMenuIndex == 4)
+    {
+        menu.addItem(50, "About TapeDeck / Licences");
+    }
+
+    return menu;
+}
+
+void MainComponent::menuItemSelected(int menuItemID, int)
+{
+    if (menuItemID >= 100 && menuItemID < 100 + engine.getNumTracks())
+    {
+        deleteTrackClicked(menuItemID - 100);
+        return;
+    }
+
+    switch (menuItemID)
+    {
+        case 1: showLibrary(); if (library != nullptr) library->startNewBook(Library::Kind::single); break;
+        case 6: showLibrary(); break;
+        case 7: importPackClicked(); break;
+        case 2: saveClicked(); break;
+        case 3: loadClicked(); break;
+        case 4: exportClicked(); break;
+        case 8: otherDawExportClicked(OtherDaw::ableton); break;
+        case 9: otherDawExportClicked(OtherDaw::stems); break;
+        case 10: otherDawExportClicked(OtherDaw::dawProject); break;
+        case 5: settingsClicked(); break;
+        case 11: pasteSelection(); break;
+        case 12: loopFillOntoTrack(timeline.getSelectedTrackRow() >= 0 ? timeline.getSelectedTrackRow() : clipboardTrackIndex); break;
+        case 13: loopFillOntoTrack(timeline.getSelectedTrackRow() >= 0 ? timeline.getSelectedTrackRow() : clipboardTrackIndex, true); break;
+        case 20: undo(); break;
+        case 22: copySelection(); break;
+        case 24: deleteSelection(); break;
+        case 21: redo(); break;
+        case 30: addTrackClicked(); break;
+        case 40: setMixerOpen(!mixerOpen); break;
+        case 43: setLyricsOpen(lyricsSheet == nullptr); break;
+        case 41: timeline.zoomIn(); break;
+        case 42: timeline.zoomOut(); break;
+        case 50: aboutClicked(); break;
+        default: break;
+    }
+}

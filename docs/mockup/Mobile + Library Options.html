@@ -1,0 +1,283 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>TapeDeck - mobile layout + library options</title>
+<style>
+@font-face{font-family:"PS2P";src:url("PressStart2P-Regular.ttf")}
+:root{--ink:#211810;--inkText:#49382f;--inkMuted:#755445;--paper:#ead9ad;--paperLight:#f0dfb5;--card:#ead7a5;--border:#c49a58;
+--wood:#68452f;--woodDark:#38272a;--woodSel:#7a5236;--gold:#d2a35e;--goldLight:#f4d58a;--goldPale:#f1d79d;--hud:#25283a;--hudText:#c9cde0;
+--rec:#c8453a;--text:#f7e5ae;--clay:#b5653f;--leaf:#637947;--slate:#74859a;--mauve:#6f5a8f;--menu:#2a1d1a;--groove:#1c1412;--ok:#8fae5a}
+*{box-sizing:border-box;margin:0}
+body{background:#2b1f19;color:var(--text);font:600 13px "Segoe UI",sans-serif;padding:28px;width:1400px}
+h1{font:16px "PS2P";color:var(--goldLight);margin-bottom:8px}
+h2{font:12px "PS2P";color:var(--goldLight);margin:34px 0 12px}
+p.note{color:var(--goldPale);font-weight:500;max-width:1300px;line-height:1.5;margin-bottom:6px}
+.row{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+.opt{background:var(--woodDark);border:2px solid var(--ink);padding:14px 14px 16px}
+.opt h3{font:10px "PS2P";color:var(--goldLight);margin-bottom:6px}
+.opt .sub{font-weight:500;color:var(--goldPale);font-size:12px;margin-bottom:12px;max-width:600px;line-height:1.4}
+.rec{outline:4px solid var(--goldLight);outline-offset:3px}
+.tag{display:inline-block;background:var(--goldLight);color:var(--ink);font:8px "PS2P";padding:4px 6px;margin-left:8px;vertical-align:middle}
+.tag.red{background:var(--rec);color:#fff}
+/* audit table */
+table{border-collapse:collapse;width:1340px;background:var(--woodDark);border:2px solid var(--ink)}
+td,th{border-bottom:2px solid #2a1d1a;padding:8px 10px;text-align:left;vertical-align:top;font-weight:500;color:var(--goldPale)}
+th{font:9px "PS2P";color:var(--goldLight)}
+td b{color:var(--text)}
+.st{font:8px "PS2P";padding:3px 5px;color:var(--ink);background:var(--ok);white-space:nowrap}
+.st.p{background:var(--goldLight)}
+/* phone frames (logical px at 0.5 scale) */
+.phone{background:#111;border:6px solid #111;border-radius:22px;padding:0;position:relative;overflow:hidden}
+.phone.land{width:597px;height:282px}
+.phone.port{width:282px;height:597px}
+.scr{position:absolute;inset:0;background:var(--woodDark);overflow:hidden}
+.cut{position:absolute;width:10px;height:10px;border-radius:50%;background:#000;z-index:9}
+.land .cut{left:6px;top:50%;margin-top:-5px}
+.port .cut{top:6px;left:50%;margin-left:-5px}
+.b{position:absolute;background:var(--wood);border:1px solid var(--ink);box-shadow:inset 1px 1px 0 #8a5c3c,inset -1px -1px 0 #4c3122;
+   font:700 7px "Segoe UI";color:var(--text);display:grid;place-items:center;text-align:center;line-height:1.1}
+.b.gold{background:var(--goldLight);color:var(--ink)}
+.b.red{background:var(--rec);color:#fff}
+.b.paper{background:var(--paperLight);color:var(--ink)}
+.lcd{position:absolute;background:var(--hud);border:1px solid var(--ink);color:var(--goldLight);font:9px "PS2P";display:grid;place-items:center}
+.lane{position:absolute;background:var(--paper);border-bottom:1px solid var(--border)}
+.lane i{position:absolute;top:0;bottom:0;width:1px;background:#d7bf86}
+.clip{position:absolute;top:6px;bottom:6px;border:1px solid var(--ink)}
+.hdr{position:absolute;background:var(--wood);border:1px solid var(--ink);box-shadow:inset 1px 1px 0 #805637,inset -1px -1px 0 #4c3122}
+.chip{position:absolute;width:12px;height:12px;border:1px solid var(--ink);font:5px "PS2P";color:var(--ink);display:grid;place-items:center}
+.t{position:absolute;font:700 7px "Segoe UI";color:var(--text);white-space:nowrap}
+.t.d{font:6px "PS2P";color:var(--goldLight)}
+.t.ink{color:var(--ink)}
+.bar{position:absolute;height:5px;background:var(--groove)}
+.bar em{position:absolute;left:1px;top:1px;bottom:1px;background:var(--gold)}
+.vbar{position:absolute;width:9px;background:var(--groove)}
+.vbar em{position:absolute;left:1px;right:1px;background:var(--gold)}
+.meter{position:absolute;width:5px;background:#1c1510;border:1px solid var(--ink)}
+.meter em{position:absolute;left:0;right:0;bottom:0;background:var(--ok)}
+.scroll{position:absolute;width:4px;background:var(--goldLight);border:1px solid var(--ink)}
+.caption{font-weight:500;color:var(--goldPale);font-size:11px;margin-top:8px;max-width:600px;line-height:1.4}
+/* books */
+.shelf{position:absolute;left:10px;right:10px;height:6px;background:#4c3122;border-top:1px solid #805637;border-bottom:1px solid var(--ink)}
+.book{position:absolute;bottom:0;border:1px solid var(--ink);box-shadow:inset 2px 0 0 rgba(255,240,200,.28),inset -2px 0 0 rgba(0,0,0,.3)}
+.book::before{content:"";position:absolute;left:0;right:0;top:8px;height:3px;background:var(--goldLight);opacity:.85}
+.book::after{content:"";position:absolute;left:0;right:0;bottom:8px;height:3px;background:var(--goldLight);opacity:.85}
+.book span{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-90deg);font:5px "PS2P";color:var(--text);white-space:nowrap}
+.book.sel{outline:2px solid var(--goldLight);outline-offset:1px}
+.kind{position:absolute;font:4px "PS2P";color:var(--ink);background:var(--goldLight);padding:1px 2px}
+.flow{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.step{background:var(--woodDark);border:2px solid var(--ink);padding:10px 12px;width:250px;min-height:96px}
+.step h4{font:8px "PS2P";color:var(--goldLight);margin-bottom:6px}
+.step p{font-weight:500;color:var(--goldPale);font-size:12px;line-height:1.4}
+.arrow{font:14px "PS2P";color:var(--goldLight)}
+</style></head><body>
+
+<h1>TAPEDECK MOBILE - AUDIT + OPTIONS</h1>
+<p class="note">Tested on the emulator at the S25 Ultra's default screen (1080x2340, 450 dpi; landscape is 1170x540 logical at 2x). Gold outline = recommended.</p>
+
+<h2>1. AUDIT</h2>
+<table>
+<tr><th>WHAT</th><th>FOUND</th><th>STATUS</th></tr>
+<tr><td><b>Settings can't be closed</b></td><td>Opens as a desktop dialog whose close button lives in a native title bar Android doesn't have. Pinned top-left, half the screen.</td><td><span class="st">FIXED</span> full-screen page with a big CLOSE; scrolls</td></tr>
+<tr><td><b>Back gesture quits the app</b></td><td>Back/swipe-back skips straight to the home screen, even with Settings or the FX panel open.</td><td><span class="st">FIXED</span> Back closes the top-most thing (menu, dialog, settings, FX, mixer); ignored mid-take</td></tr>
+<tr><td><b>Camera hole over MENU</b></td><td>In landscape the S25's punch-hole sits over the top-left buttons.</td><td><span class="st">FIXED</span> UI keeps clear of cut-outs</td></tr>
+<tr><td><b>Keyboard covers dialogs</b></td><td>New Project / Rename are centred; a docked keyboard hides the field and buttons.</td><td><span class="st">FIXED</span> text dialogs sit at the top</td></tr>
+<tr><td><b>FX close button</b></td><td>The X is ~4 mm wide.</td><td><span class="st">FIXED</span> finger-sized</td></tr>
+<tr><td><b>Track rows cramped</b></td><td>4 rows of ~45 px: ARM/M/S/IN/PAN/VOL squeezed, 4th row cut off, pan bar tiny.</td><td><span class="st p">PROPOSED</span> section 2</td></tr>
+<tr><td><b>FX + mixer too small</b></td><td>EQ bars 22 px wide, comp/reverb 28 px tall; mixer strips the same.</td><td><span class="st p">PROPOSED</span> section 3 (portrait)</td></tr>
+<tr><td><b>Save never asks for a name</b></td><td>Save writes "Untitled" silently; Load lists files only.</td><td><span class="st p">PROPOSED</span> section 4 (library)</td></tr>
+<tr><td><b>Audio buffer</b></td><td>The emulator reports a 4800-sample buffer (~200 ms). Takes still line up (compensated), but monitoring through headphones would echo. Real phones are usually far lower; check on the S25 in Settings now that it closes.</td><td><span class="st p">CHECK ON S25</span></td></tr>
+</table>
+
+<h2>2. LANDSCAPE = RECORD + ARRANGE</h2>
+<div class="row">
+
+<div class="opt">
+<h3>NOW</h3>
+<div class="sub">4 rows squeezed into 540 px; the 4th is cut off. Every control is under 44 px.</div>
+<div class="phone land"><div class="scr">
+ <div class="cut"></div>
+ <div class="b" style="left:6px;top:4px;width:28px;height:30px">MENU</div><div class="b" style="left:38px;top:4px;width:28px;height:30px">UNDO</div><div class="b" style="left:70px;top:4px;width:28px;height:30px">REDO</div>
+ <div class="b" style="left:110px;top:8px;width:26px;height:24px">|&lt;</div><div class="b" style="left:140px;top:8px;width:26px;height:24px">&gt;</div><div class="b" style="left:170px;top:8px;width:26px;height:24px">[]</div><div class="b red" style="left:200px;top:8px;width:40px;height:24px">REC</div>
+ <div class="lcd" style="left:262px;top:5px;width:96px;height:32px">001.1.1</div>
+ <div class="b paper" style="left:368px;top:8px;width:28px;height:12px">120</div><div class="b" style="left:400px;top:8px;width:20px;height:12px">TAP</div><div class="b" style="left:450px;top:6px;width:30px;height:12px">OFF</div><div class="b" style="left:450px;top:26px;width:68px;height:12px">MONITOR</div>
+ <div class="t d" style="left:4px;top:52px">TRACKS</div>
+ <div class="hdr" style="left:2px;top:62px;width:140px;height:46px"></div><div class="hdr" style="left:2px;top:110px;width:140px;height:46px"></div><div class="hdr" style="left:2px;top:158px;width:140px;height:46px"></div><div class="hdr" style="left:2px;top:206px;width:140px;height:30px"></div>
+ <div class="lane" style="left:144px;top:62px;right:2px;height:174px;background:repeating-linear-gradient(var(--paper) 0 47px,#d7bf86 47px 48px)"></div>
+ <div class="b" style="left:2px;top:240px;width:56px;height:14px">MIXER</div><div class="b" style="left:62px;top:240px;width:50px;height:14px">LOOP</div><div class="b" style="left:116px;top:240px;width:50px;height:14px">TAKES</div><div class="b" style="left:496px;top:240px;width:84px;height:14px">EXPORT</div>
+ <div style="position:absolute;left:0;right:0;bottom:0;height:12px;background:var(--hud)"></div>
+</div></div>
+</div>
+
+<div class="opt rec">
+<h3>A. 3 TALL ROWS + SCROLL <span class="tag">RECOMMENDED</span></h3>
+<div class="sub">Rows grow to ~132 px: ARM / M / S / FX are 44 px buttons, VOL is a full-width bar. Input and pan move to the track page (portrait) or the FX popover. Swipe the lanes to scroll tracks; the deck bar loses the TAP/CLICK clutter (they move into a DECK menu).</div>
+<div class="phone land"><div class="scr">
+ <div class="cut"></div>
+ <div class="b" style="left:14px;top:4px;width:30px;height:30px">MENU</div><div class="b" style="left:48px;top:4px;width:30px;height:30px">UNDO</div>
+ <div class="b" style="left:96px;top:6px;width:30px;height:26px">|&lt;</div><div class="b" style="left:130px;top:6px;width:30px;height:26px">&gt;</div><div class="b" style="left:164px;top:6px;width:30px;height:26px">[]</div><div class="b red" style="left:198px;top:6px;width:52px;height:26px">REC</div>
+ <div class="lcd" style="left:262px;top:4px;width:110px;height:30px">001.1.1</div>
+ <div class="b" style="left:384px;top:6px;width:62px;height:26px">120 BPM<br>4/4</div><div class="b" style="left:450px;top:6px;width:52px;height:26px">CLICK<br>OFF</div>
+ <div class="meter" style="left:510px;top:6px;height:26px"><em style="height:40%"></em></div><div class="meter" style="left:518px;top:6px;height:26px"><em style="height:30%"></em></div>
+ <div class="b" style="left:530px;top:6px;width:52px;height:26px">MIXER</div>
+ <!-- rows -->
+ <div class="hdr" style="left:14px;top:40px;width:150px;height:64px"></div>
+ <div class="chip" style="left:20px;top:46px;background:var(--clay)">1</div><div class="t" style="left:36px;top:47px">VOCAL</div>
+ <div class="b red" style="left:20px;top:64px;width:30px;height:20px">ARM</div><div class="b" style="left:54px;top:64px;width:22px;height:20px">M</div><div class="b" style="left:80px;top:64px;width:22px;height:20px">S</div><div class="b" style="left:106px;top:64px;width:30px;height:20px">FX</div>
+ <div class="bar" style="left:20px;top:92px;width:116px"><em style="width:70%"></em></div><div class="meter" style="left:150px;top:46px;height:52px"><em style="height:55%"></em></div>
+ <div class="hdr" style="left:14px;top:106px;width:150px;height:64px"></div>
+ <div class="chip" style="left:20px;top:112px;background:var(--leaf)">2</div><div class="t" style="left:36px;top:113px">GUITAR</div>
+ <div class="b" style="left:20px;top:130px;width:30px;height:20px">ARM</div><div class="b" style="left:54px;top:130px;width:22px;height:20px">M</div><div class="b" style="left:80px;top:130px;width:22px;height:20px">S</div><div class="b" style="left:106px;top:130px;width:30px;height:20px">FX</div>
+ <div class="bar" style="left:20px;top:158px;width:116px"><em style="width:60%"></em></div><div class="meter" style="left:150px;top:112px;height:52px"><em style="height:35%"></em></div>
+ <div class="hdr" style="left:14px;top:172px;width:150px;height:64px"></div>
+ <div class="chip" style="left:20px;top:178px;background:var(--slate)">3</div><div class="t" style="left:36px;top:179px">BASS</div>
+ <div class="b" style="left:20px;top:196px;width:30px;height:20px">ARM</div><div class="b" style="left:54px;top:196px;width:22px;height:20px">M</div><div class="b" style="left:80px;top:196px;width:22px;height:20px">S</div><div class="b" style="left:106px;top:196px;width:30px;height:20px">FX</div>
+ <div class="bar" style="left:20px;top:224px;width:116px"><em style="width:55%"></em></div><div class="meter" style="left:150px;top:178px;height:52px"><em style="height:20%"></em></div>
+ <div class="lane" style="left:166px;top:40px;right:8px;height:196px;background:repeating-linear-gradient(var(--paper) 0 65px,#c49a58 65px 66px)"></div>
+ <div class="clip" style="left:200px;top:46px;width:150px;height:52px;background:#d9a27f"></div><div class="clip" style="left:240px;top:112px;width:230px;height:52px;background:#a7b58c"></div><div class="clip" style="left:200px;top:178px;width:120px;height:52px;background:#b3c0cf"></div>
+ <div class="scroll" style="right:2px;top:40px;height:120px"></div>
+ <div class="t d" style="left:440px;top:226px;color:var(--inkMuted)">4/6 TRACKS - SWIPE</div>
+ <div class="b" style="left:14px;top:240px;width:60px;height:16px">+ TRACK</div><div class="b" style="left:78px;top:240px;width:56px;height:16px">LOOP</div><div class="b" style="left:138px;top:240px;width:56px;height:16px">TAKES</div><div class="b gold" style="left:496px;top:240px;width:86px;height:16px">EXPORT</div>
+ <div style="position:absolute;left:0;right:0;bottom:0;height:12px;background:var(--hud)"></div>
+</div></div>
+</div>
+
+<div class="opt">
+<h3>B. 2 BIG ROWS</h3>
+<div class="sub">Same idea at ~196 px rows: room for pan + input in the header, but only 2 tracks visible, so more scrolling while arranging.</div>
+<div class="phone land"><div class="scr">
+ <div class="cut"></div>
+ <div class="b" style="left:14px;top:4px;width:30px;height:30px">MENU</div><div class="b red" style="left:198px;top:6px;width:52px;height:26px">REC</div><div class="lcd" style="left:262px;top:4px;width:110px;height:30px">001.1.1</div>
+ <div class="hdr" style="left:14px;top:40px;width:180px;height:96px"></div><div class="hdr" style="left:14px;top:138px;width:180px;height:96px"></div>
+ <div class="chip" style="left:20px;top:46px;background:var(--clay)">1</div><div class="t" style="left:36px;top:47px">VOCAL</div>
+ <div class="b red" style="left:20px;top:66px;width:34px;height:24px">ARM</div><div class="b" style="left:58px;top:66px;width:26px;height:24px">M</div><div class="b" style="left:88px;top:66px;width:26px;height:24px">S</div><div class="b" style="left:118px;top:66px;width:34px;height:24px">FX</div>
+ <div class="b paper" style="left:20px;top:96px;width:50px;height:14px">IN 1</div><div class="t d" style="left:80px;top:99px">PAN C</div><div class="bar" style="left:20px;top:120px;width:150px"><em style="width:70%"></em></div>
+ <div class="chip" style="left:20px;top:144px;background:var(--leaf)">2</div><div class="t" style="left:36px;top:145px">GUITAR</div>
+ <div class="b" style="left:20px;top:164px;width:34px;height:24px">ARM</div><div class="b" style="left:58px;top:164px;width:26px;height:24px">M</div><div class="b" style="left:88px;top:164px;width:26px;height:24px">S</div><div class="b" style="left:118px;top:164px;width:34px;height:24px">FX</div>
+ <div class="lane" style="left:196px;top:40px;right:8px;height:194px;background:repeating-linear-gradient(var(--paper) 0 97px,#c49a58 97px 98px)"></div>
+ <div class="clip" style="left:220px;top:48px;width:150px;height:80px;background:#d9a27f"></div><div class="clip" style="left:260px;top:146px;width:230px;height:80px;background:#a7b58c"></div>
+ <div style="position:absolute;left:0;right:0;bottom:0;height:12px;background:var(--hud)"></div>
+</div></div>
+</div>
+</div>
+
+<h2>3. PORTRAIT = TRACK PAGE (MIX + FX)</h2>
+<p class="note">Turn the phone upright (auto-rotate on) and the screen becomes the selected track's page: big finger-sized EQ, comp, reverb, pan, volume and input. Swipe left/right (or the arrows) for the next track. Turn it back to landscape to arrange and record. Settings and the library also get a portrait layout.</p>
+<div class="row">
+<div class="opt rec">
+<h3>A. TRACK PAGE <span class="tag">RECOMMENDED</span></h3>
+<div class="sub">One track at a time, everything big. Transport stays at the bottom so you can play while mixing.</div>
+<div class="phone port"><div class="scr">
+ <div class="cut"></div>
+ <div style="position:absolute;left:0;right:0;top:0;height:44px;background:var(--wood);border-bottom:1px solid var(--ink)"></div>
+ <div class="b" style="left:8px;top:18px;width:30px;height:22px">&lt;</div>
+ <div class="chip" style="left:48px;top:23px;background:var(--clay);width:14px;height:14px">1</div><div class="t" style="left:68px;top:25px;font-size:9px">VOCAL</div>
+ <div class="t d" style="left:120px;top:27px;color:var(--goldPale)">1 / 6</div>
+ <div class="b" style="left:244px;top:18px;width:30px;height:22px">&gt;</div>
+ <div class="b red" style="left:12px;top:54px;width:56px;height:30px">ARM</div><div class="b" style="left:74px;top:54px;width:40px;height:30px">M</div><div class="b" style="left:120px;top:54px;width:40px;height:30px">S</div><div class="b paper" style="left:168px;top:56px;width:100px;height:26px">IN 1 ▾</div>
+ <div style="position:absolute;left:10px;right:10px;top:94px;height:208px;background:var(--paper);border:1px solid var(--ink)"></div>
+ <div class="t d" style="left:18px;top:102px;color:var(--inkHeading,#573527)">EQ</div><div class="b paper" style="left:196px;top:100px;width:66px;height:16px">LOW CUT</div>
+ <div class="t d ink" style="left:46px;top:126px">+3</div><div class="t d ink" style="left:122px;top:126px">0</div><div class="t d ink" style="left:192px;top:126px">-2</div>
+ <div class="vbar" style="left:40px;top:140px;height:120px;width:26px"><em style="bottom:50%;height:20%"></em></div>
+ <div class="vbar" style="left:114px;top:140px;height:120px;width:26px"><em style="top:50%;height:0"></em></div>
+ <div class="vbar" style="left:186px;top:140px;height:120px;width:26px"><em style="top:50%;height:12%"></em></div>
+ <div class="t ink" style="left:42px;top:268px">LOW</div><div class="t ink" style="left:118px;top:268px">MID</div><div class="t ink" style="left:188px;top:268px">HIGH</div>
+ <div class="t d ink" style="left:42px;top:282px;color:#755445">80HZ</div><div class="t d ink" style="left:118px;top:282px;color:#755445">1K</div><div class="t d ink" style="left:186px;top:282px;color:#755445">12K</div>
+ <div style="position:absolute;left:10px;right:10px;top:310px;height:148px;background:var(--paper);border:1px solid var(--ink)"></div>
+ <div class="t d" style="left:18px;top:318px;color:#573527">COMP</div><div class="t d" style="left:236px;top:318px;color:#573527">40%</div><div class="bar" style="left:18px;top:330px;width:246px;height:20px"><em style="width:40%"></em></div>
+ <div class="t d" style="left:18px;top:362px;color:#573527">REVERB</div><div class="t d" style="left:236px;top:362px;color:#573527">25%</div><div class="bar" style="left:18px;top:374px;width:246px;height:20px"><em style="width:25%"></em></div>
+ <div class="t d" style="left:18px;top:406px;color:#573527">PAN</div><div class="t d" style="left:236px;top:406px;color:#573527">L4</div><div class="bar" style="left:18px;top:418px;width:246px;height:20px"><em style="left:90px;width:33px"></em></div>
+ <div class="t d" style="left:14px;top:470px">VOLUME</div><div class="t d" style="left:226px;top:470px">-2.0 DB</div><div class="bar" style="left:14px;top:482px;width:254px;height:22px"><em style="width:66%"></em></div>
+ <div style="position:absolute;left:0;right:0;bottom:0;height:72px;background:var(--wood);border-top:1px solid var(--ink)"></div>
+ <div class="lcd" style="left:8px;bottom:42px;width:266px;height:22px">003.2.1  0:05.0</div>
+ <div class="b" style="left:8px;bottom:8px;width:56px;height:28px">|&lt;</div><div class="b" style="left:70px;bottom:8px;width:56px;height:28px">&gt;</div><div class="b" style="left:132px;bottom:8px;width:56px;height:28px">[]</div><div class="b red" style="left:194px;bottom:8px;width:80px;height:28px">REC</div>
+</div></div>
+</div>
+<div class="opt">
+<h3>B. PORTRAIT MIXER</h3>
+<div class="sub">All tracks as tall strips, 3 per screen, swipe sideways. Faster level balancing, but EQ stays small; FX opens the track page.</div>
+<div class="phone port"><div class="scr">
+ <div class="cut"></div>
+ <div style="position:absolute;left:0;right:0;top:0;height:44px;background:var(--wood);border-bottom:1px solid var(--ink)"></div><div class="t d" style="left:12px;top:26px">MIXER</div>
+ <div style="position:absolute;left:8px;top:54px;width:84px;height:460px;background:var(--paper);border:1px solid var(--ink)"></div>
+ <div style="position:absolute;left:99px;top:54px;width:84px;height:460px;background:var(--paper);border:1px solid var(--ink)"></div>
+ <div style="position:absolute;left:190px;top:54px;width:84px;height:460px;background:var(--paper);border:1px solid var(--ink)"></div>
+ <div class="chip" style="left:14px;top:60px;background:var(--clay)">1</div><div class="chip" style="left:105px;top:60px;background:var(--leaf)">2</div><div class="chip" style="left:196px;top:60px;background:var(--slate)">3</div>
+ <div class="vbar" style="left:40px;top:180px;height:260px;width:22px"><em style="bottom:0;height:70%"></em></div><div class="vbar" style="left:131px;top:180px;height:260px;width:22px"><em style="bottom:0;height:55%"></em></div><div class="vbar" style="left:222px;top:180px;height:260px;width:22px"><em style="bottom:0;height:62%"></em></div>
+ <div class="b" style="left:14px;top:84px;width:72px;height:22px">FX</div><div class="b" style="left:105px;top:84px;width:72px;height:22px">FX</div><div class="b" style="left:196px;top:84px;width:72px;height:22px">FX</div>
+ <div class="b" style="left:14px;top:112px;width:34px;height:22px">M</div><div class="b" style="left:52px;top:112px;width:34px;height:22px">S</div><div class="b" style="left:105px;top:112px;width:34px;height:22px">M</div><div class="b" style="left:143px;top:112px;width:34px;height:22px">S</div><div class="b" style="left:196px;top:112px;width:34px;height:22px">M</div><div class="b" style="left:234px;top:112px;width:34px;height:22px">S</div>
+ <div style="position:absolute;left:0;right:0;bottom:0;height:44px;background:var(--wood);border-top:1px solid var(--ink)"></div>
+ <div class="b" style="left:8px;bottom:8px;width:56px;height:28px">&gt;</div><div class="b red" style="left:194px;bottom:8px;width:80px;height:28px">REC</div>
+</div></div>
+</div>
+</div>
+
+<h2>4. LIBRARY = THE START SCREEN</h2>
+<p class="note">Open the app and you land on a bookshelf. Each book is a release in the track colours: a thin book is a SINGLE (1 song), a medium one an EP (up to 6), a thick one an LP (up to 14). Tap a book and it opens to its song list; tap a song to record. NEW SINGLE / EP / LP is the fast setup: name, tempo and time signature, and the songs are created with 4 tracks each. The books are drawn in code (any colour, title on the spine), so no artwork is needed to start; your art agent could add cover/spine details later.</p>
+<div class="row">
+<div class="opt rec">
+<h3>A. BOOKSHELF <span class="tag">RECOMMENDED</span></h3>
+<div class="sub">Landscape. Shelves scroll; the selected book shows its songs on the right.</div>
+<div class="phone land"><div class="scr" style="background:#2a1d1a">
+ <div class="cut"></div>
+ <div style="position:absolute;left:0;right:0;top:0;height:36px;background:var(--wood);border-bottom:1px solid var(--ink)"></div>
+ <div class="t d" style="left:16px;top:14px;font-size:8px">LIBRARY</div>
+ <div class="b gold" style="left:262px;top:6px;width:72px;height:24px">+ SINGLE</div><div class="b gold" style="left:338px;top:6px;width:56px;height:24px">+ EP</div><div class="b gold" style="left:398px;top:6px;width:56px;height:24px">+ LP</div><div class="b" style="left:462px;top:6px;width:56px;height:24px">IMPORT</div><div class="b" style="left:522px;top:6px;width:62px;height:24px">SETTINGS</div>
+ <!-- shelf 1 -->
+ <div style="position:absolute;left:14px;top:48px;width:330px;height:84px">
+  <div class="book" style="left:4px;width:22px;height:78px;background:var(--clay)"><span>MORNING</span></div>
+  <div class="book sel" style="left:30px;width:40px;height:82px;background:var(--leaf)"><span>DESERT EP</span></div>
+  <div class="book" style="left:74px;width:64px;height:84px;background:var(--mauve)"><span>FIRST LP</span></div>
+  <div class="book" style="left:142px;width:20px;height:74px;background:var(--slate)"><span>DEMO</span></div>
+  <div class="book" style="left:166px;width:22px;height:80px;background:var(--gold)"><span>RINGS</span></div>
+  <div class="book" style="left:192px;width:38px;height:78px;background:var(--clay)"><span>LIVE EP</span></div>
+ </div>
+ <div class="shelf" style="top:132px;width:330px"></div>
+ <div style="position:absolute;left:14px;top:146px;width:330px;height:84px">
+  <div class="book" style="left:4px;width:22px;height:80px;background:var(--slate)"><span>LOOPS</span></div>
+  <div class="book" style="left:30px;width:22px;height:76px;background:var(--leaf)"><span>IDEA 7</span></div>
+  <div style="position:absolute;left:62px;bottom:0;width:60px;height:78px;border:1px dashed var(--goldPale);display:grid;place-items:center;font:5px PS2P;color:var(--goldPale);text-align:center">+ NEW</div>
+ </div>
+ <div class="shelf" style="top:230px;width:330px"></div>
+ <!-- open book -->
+ <div style="position:absolute;left:356px;top:46px;width:228px;height:200px;background:var(--paper);border:1px solid var(--ink);box-shadow:inset 0 0 0 3px var(--leaf)"></div>
+ <div class="t d" style="left:368px;top:58px;color:#573527;font-size:7px">DESERT EP</div><div class="kind" style="left:520px;top:58px">EP - 4 SONGS</div>
+ <div class="t ink" style="left:368px;top:76px;color:#755445">104 BPM - 4/4 - EDITED TODAY</div>
+ <div class="b paper" style="left:366px;top:92px;width:208px;height:24px;justify-content:start;padding-left:8px">1. SUNRISE ROAD &nbsp; 2:48</div>
+ <div class="b paper" style="left:366px;top:120px;width:208px;height:24px">2. MIRAGE &nbsp; 3:12</div>
+ <div class="b paper" style="left:366px;top:148px;width:208px;height:24px">3. (EMPTY)</div>
+ <div class="b paper" style="left:366px;top:176px;width:208px;height:24px">4. (EMPTY)</div>
+ <div class="b gold" style="left:366px;top:212px;width:100px;height:24px">OPEN SONG 1</div><div class="b" style="left:472px;top:212px;width:102px;height:24px">SEND TO PC</div>
+ <div style="position:absolute;left:0;right:0;bottom:0;height:12px;background:var(--hud)"></div>
+</div></div>
+</div>
+
+<div class="opt">
+<h3>FAST SETUP (+ EP)</h3>
+<div class="sub">One screen; everything has a default so CREATE works immediately.</div>
+<div class="phone land"><div class="scr" style="background:#2a1d1a">
+ <div class="cut"></div>
+ <div style="position:absolute;left:120px;top:20px;width:360px;height:236px;background:var(--paper);border:1px solid var(--ink)"></div>
+ <div class="t d" style="left:136px;top:34px;color:#573527;font-size:8px">NEW EP</div>
+ <div class="t ink" style="left:136px;top:58px">TITLE</div><div class="b paper" style="left:200px;top:52px;width:264px;height:22px;justify-content:start;padding-left:6px">DESERT EP</div>
+ <div class="t ink" style="left:136px;top:90px">SONGS</div><div class="b" style="left:200px;top:84px;width:24px;height:22px">-</div><div class="lcd" style="left:228px;top:84px;width:30px;height:22px">4</div><div class="b" style="left:262px;top:84px;width:24px;height:22px">+</div>
+ <div class="t ink" style="left:136px;top:122px">TEMPO</div><div class="b paper" style="left:200px;top:116px;width:60px;height:22px">104</div><div class="b" style="left:264px;top:116px;width:40px;height:22px">TAP</div>
+ <div class="t ink" style="left:136px;top:154px">METER</div><div class="b gold" style="left:200px;top:148px;width:40px;height:22px">4/4</div><div class="b" style="left:244px;top:148px;width:40px;height:22px">3/4</div><div class="b" style="left:288px;top:148px;width:40px;height:22px">6/8</div>
+ <div class="t ink" style="left:136px;top:186px">COLOUR</div>
+ <div class="chip" style="left:200px;top:181px;width:20px;height:20px;background:var(--clay)"></div><div class="chip" style="left:224px;top:181px;width:20px;height:20px;background:var(--leaf);outline:2px solid var(--goldLight)"></div><div class="chip" style="left:248px;top:181px;width:20px;height:20px;background:var(--slate)"></div><div class="chip" style="left:272px;top:181px;width:20px;height:20px;background:var(--mauve)"></div><div class="chip" style="left:296px;top:181px;width:20px;height:20px;background:var(--gold)"></div>
+ <div class="b" style="left:290px;top:220px;width:80px;height:26px">CANCEL</div><div class="b gold" style="left:378px;top:220px;width:90px;height:26px">CREATE</div>
+</div></div>
+<div class="caption">SINGLE skips SONGS; LP starts at 10. Songs can be added, renamed and reordered later.</div>
+</div>
+</div>
+
+<h2>5. PHONE &lt;-&gt; PC</h2>
+<p class="note">Each book is one folder on disk (book.json + a folder per song + its audio), on the phone and on the PC alike, so both apps read the same format. Moving work is one file:</p>
+<div class="flow">
+ <div class="step"><h4>1. SEND TO PC</h4><p>On the phone, SEND packs the book (or one song) into a single <b>.tdbook</b> file: projects plus only the audio they use.</p></div>
+ <div class="arrow">&gt;</div>
+ <div class="step"><h4>2. SHARE SHEET</h4><p>Android's share sheet: Quick Share / Nearby to the PC, Google Drive, email, or plug in USB. Nothing to set up.</p></div>
+ <div class="arrow">&gt;</div>
+ <div class="step"><h4>3. OPEN ON PC</h4><p>Double-click the .tdbook (or IMPORT in the library). It lands on the shelf; same book = asks to UPDATE (keeps a backup) instead of duplicating.</p></div>
+ <div class="arrow">&gt;</div>
+ <div class="step"><h4>BACK AGAIN</h4><p>Same button on the PC: SEND makes a .tdbook to copy back to the phone. Later option: a LIBRARY FOLDER on Google Drive / OneDrive both devices use.</p></div>
+</div>
+
+</body></html>

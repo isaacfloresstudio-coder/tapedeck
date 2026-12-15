@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TapeDeck — 8-bit main screen mockup</title>
+<style>
+/* Surface: OPERATE — the user records, arms, mutes and moves clips; the tracks and the
+   transport dominate, configuration (EQ/comp/export) is tucked away.
+   Tokens are lifted 1:1 from PocketLog scripts/design_tokens.gd. */
+@font-face { font-family: "PressStart"; src: url("PressStart2P-Regular.ttf") format("truetype"); }
+:root {
+  --ink: #211810;          /* icon-contract outline ink */
+  --ink-text: #49382f;     /* DESIGN.INK */
+  --ink-muted: #755445;    /* DESIGN.INK_MUTED */
+  --ink-head: #573527;     /* DESIGN.INK_HEADING */
+  --paper: #ead9ad; --paper-light: #f0dfb5; --paper-card: #ead7a5; --border-card: #c49a58;
+  --wood: #68452f; --wood-hover: #805637; --wood-dark: #38272a;
+  --text-wood: #f7e5ae; --text-wood-hover: #fff0bd;
+  --gold: #d2a35e; --gold-light: #f4d58a; --gold-pale: #f1d79d; --gold-hover: #e0b35f;
+  --sel-border: #c8954d; --field-border: #b9864d;
+  --hud: #25283a; --hud-hover: #33374d;
+  --leaf: #637947; --slate: #74859a; --mauve: #6f5a8f; --clay: #b5653f;
+  --rec: #c8453a; --rec-hot: #ff6b5a;
+  --meter-ok: #8fae5a; --meter-warn: #e8c15a;
+  --px: "PressStart", monospace;
+  --ui: "Segoe UI", Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #120d0b; overflow: hidden; }
+#stage { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; transform-origin: 0 0;
+  background: var(--wood-dark); font-family: var(--ui); color: var(--ink-text); user-select: none; }
+.px { font-family: var(--px); font-weight: normal; letter-spacing: 0; }
+.abs { position: absolute; }
+
+/* ---------- pixel frame primitives (square, 2px ink, hard bevel, no blur, no radius) ---------- */
+.frame { border: 2px solid var(--ink); box-shadow: inset 2px 2px 0 rgba(255,240,200,.22), inset -2px -2px 0 rgba(0,0,0,.28); }
+.btn { position: absolute; display: flex; align-items: center; justify-content: center; gap: 6px;
+  background: var(--wood); color: var(--text-wood); border: 2px solid var(--ink); cursor: pointer;
+  box-shadow: inset 2px 2px 0 rgba(255,240,200,.22), inset -2px -2px 0 rgba(0,0,0,.32), 0 2px 0 var(--ink);
+  font: 700 11px var(--ui); text-transform: uppercase; letter-spacing: .04em; }
+.btn:hover { background: var(--wood-hover); color: var(--text-wood-hover); }
+.btn:active, .btn.down { transform: translateY(2px); box-shadow: inset 2px 2px 0 rgba(0,0,0,.35), 0 0 0 var(--ink); }
+.btn:focus-visible { outline: 2px solid var(--gold-light); outline-offset: 2px; }
+.btn.on-gold { background: var(--gold-light); color: var(--ink-head); }
+.btn.on-red  { background: var(--rec); color: #fff3e6; }
+.btn.on-amber{ background: var(--gold); color: var(--ink); }
+.btn.paper { background: var(--paper-light); color: var(--ink-head); }
+.btn.paper:hover { background: #fff0c5; }
+svg.pix { shape-rendering: crispEdges; display: block; }
+
+/* ---------- menu bar ---------- */
+#menubar { left: 0; top: 0; width: 1280px; height: 24px; background: #2a1d1a; border-bottom: 2px solid var(--ink);
+  display: flex; align-items: center; padding: 0 8px; gap: 2px; }
+#menubar .m { color: var(--text-wood); font: 700 11px var(--ui); letter-spacing: .06em; padding: 3px 10px; cursor: pointer; }
+#menubar .m:hover { background: var(--wood); }
+#menubar .proj { margin-left: auto; display: flex; gap: 10px; align-items: center; color: var(--text-wood); font: 700 11px var(--ui); letter-spacing: .06em; }
+#menubar .saved { color: var(--meter-ok); }
+
+/* ---------- deck (transport bar) ---------- */
+#deck { left: 0; top: 24px; width: 1280px; height: 96px; background: var(--wood); border-bottom: 2px solid var(--ink);
+  box-shadow: inset 0 2px 0 rgba(255,240,200,.18), inset 0 -4px 0 rgba(0,0,0,.25); }
+.wordmark { color: var(--gold-light); font-size: 16px; text-shadow: 2px 2px 0 var(--ink); }
+.tiny { font: 700 9px var(--ui); letter-spacing: .1em; text-transform: uppercase; color: var(--gold-pale); }
+.lcd { background: var(--hud); border: 2px solid var(--ink); box-shadow: inset 0 0 0 2px var(--sel-border), inset 4px 4px 0 rgba(0,0,0,.35); }
+.lcd .big { color: var(--gold-light); font-size: 24px; line-height: 24px; text-shadow: 2px 2px 0 #10121c; }
+.lcd .lab { color: #9aa0b8; font: 700 9px var(--ui); letter-spacing: .14em; }
+.lcd .time { color: var(--gold-pale); font-size: 8px; }
+.rec-tag { color: var(--rec-hot); font-size: 8px; visibility: hidden; }
+.recording .rec-tag { visibility: visible; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.field { background: var(--paper-light); border: 2px solid var(--ink); color: var(--ink-head);
+  box-shadow: inset 2px 2px 0 rgba(0,0,0,.12); display: flex; align-items: center; justify-content: center; }
+
+/* ---------- tracks + timeline ---------- */
+#headers { left: 0; top: 120px; width: 288px; height: 544px; background: var(--wood-dark); border-right: 2px solid var(--ink); overflow: hidden; }
+#lanes { left: 288px; top: 120px; width: 992px; height: 544px; overflow: hidden; background: var(--paper); }
+.rulerhead { left: 0; top: 0; width: 286px; height: 28px; background: #2a1d1a; border-bottom: 2px solid var(--ink);
+  display: flex; align-items: center; padding: 0 10px; gap: 8px; }
+.ruler { left: 0; top: 0; width: 992px; height: 28px; background: var(--paper-card); border-bottom: 2px solid var(--ink); }
+.ruler .bar { position: absolute; top: 0; height: 28px; border-left: 2px solid var(--ink-muted); padding: 4px 0 0 4px; font-size: 8px; color: var(--ink-head); }
+.ruler .beat { position: absolute; bottom: 0; width: 2px; height: 6px; background: var(--border-card); }
+.loop { position: absolute; top: 15px; height: 6px; background: var(--gold); border: 2px solid var(--ink); }
+
+.thead { position: absolute; left: 0; width: 286px; height: 96px; background: var(--wood); border-bottom: 2px solid var(--ink);
+  box-shadow: inset 2px 2px 0 rgba(255,240,200,.14), inset -2px -2px 0 rgba(0,0,0,.25); }
+.thead.sel { background: #7a5236; box-shadow: inset 0 0 0 2px var(--gold-light), inset 4px 4px 0 rgba(255,240,200,.15); }
+.thead .chip { position: absolute; left: 8px; top: 8px; width: 22px; height: 22px; border: 2px solid var(--ink); font-size: 8px;
+  color: var(--ink); display: flex; align-items: center; justify-content: center; }
+.thead .name { position: absolute; left: 38px; top: 9px; font: 700 13px var(--ui); color: var(--text-wood); letter-spacing: .04em; text-transform: uppercase; }
+.thead .vlab { position: absolute; font: 700 9px var(--ui); letter-spacing: .1em; color: var(--gold-pale); }
+.slider { position: absolute; height: 14px; }
+.slider .groove { position: absolute; left: 0; right: 0; top: 4px; height: 6px; background: #1c1412; border: 2px solid var(--ink); box-sizing: content-box; }
+.slider .fill { position: absolute; left: 2px; top: 6px; height: 6px; background: var(--gold); }
+.slider .cap { position: absolute; top: -1px; width: 10px; height: 16px; background: var(--paper-light); border: 2px solid var(--ink); box-shadow: inset -2px -2px 0 rgba(0,0,0,.2); }
+.val { position: absolute; font-size: 8px; color: var(--gold-light); }
+
+.lane { position: absolute; left: 0; width: 992px; height: 96px; border-bottom: 2px solid var(--border-card); }
+.lane.alt { background: var(--paper-light); }
+.lane.sel { background: #f6e6b8; }
+.gridline { position: absolute; z-index: 1; top: 28px; width: 2px; height: 516px; background: rgba(196,154,88,.45); pointer-events: none; }
+.gridline.barl { background: rgba(117,84,69,.35); }
+.clip { position: absolute; z-index: 2; top: 8px; height: 80px; border: 2px solid var(--ink); cursor: grab; overflow: hidden;
+  box-shadow: inset 2px 2px 0 rgba(255,255,255,.25), 2px 2px 0 rgba(33,24,16,.35); }
+.clip .ct { position: absolute; left: 0; right: 0; top: 0; height: 16px; padding: 3px 6px; font: 700 9px var(--ui); letter-spacing: .08em;
+  text-transform: uppercase; color: var(--paper-light); background: rgba(33,24,16,.45); white-space: nowrap; }
+.clip canvas { position: absolute; left: 0; top: 16px; image-rendering: pixelated; }
+.clip.selc { outline: 2px solid var(--gold-light); outline-offset: 0; box-shadow: 0 0 0 4px var(--ink); }
+.clip.live { background: var(--rec) !important; }
+.empty-hint { position: absolute; left: 40px; top: 20px; width: 520px; height: 56px; border: 2px dashed var(--border-card);
+  display: flex; align-items: center; gap: 12px; padding: 0 14px; color: var(--ink-muted); font: 700 11px var(--ui); letter-spacing: .06em; }
+#playhead { position: absolute; top: 0; width: 2px; height: 544px; background: var(--ink); pointer-events: none; z-index: 5; }
+#playhead::before { content: ""; position: absolute; left: -2px; top: 0; width: 2px; height: 544px; background: var(--gold-light); }
+#playhead .head { position: absolute; left: -7px; top: 8px; width: 16px; height: 14px;
+  background: var(--gold-light); border: 2px solid var(--ink);
+  clip-path: polygon(0 0,100% 0,100% 50%,50% 100%,0 50%); }
+.addrow { position: absolute; left: 0; width: 286px; height: 36px; }
+
+/* ---------- mixer drawer + status ---------- */
+#drawerbar { left: 0; top: 664px; width: 1280px; height: 32px; background: var(--wood); border-top: 2px solid var(--ink); z-index: 20; }
+#drawer { left: 0; width: 1280px; height: 248px; top: 664px; background: var(--wood-dark); border-top: 2px solid var(--ink);
+  z-index: 15; transition: top .18s steps(6); display: flex; gap: 8px; padding: 10px 10px; }
+#drawer.open { top: 416px; }
+.strip { position: relative; width: 132px; height: 226px; background: var(--paper-card); border: 2px solid var(--ink);
+  box-shadow: inset 2px 2px 0 rgba(255,255,255,.3), inset -2px -2px 0 rgba(0,0,0,.18); }
+.strip.master { margin-left: auto; background: var(--gold-pale); width: 150px; }
+.strip .sn { position: absolute; left: 0; right: 0; top: 0; height: 22px; display: flex; align-items: center; gap: 6px; padding: 0 6px;
+  background: var(--wood); color: var(--text-wood); font: 700 10px var(--ui); letter-spacing: .08em; text-transform: uppercase; border-bottom: 2px solid var(--ink); }
+.knob { position: absolute; width: 36px; text-align: center; }
+.knob .kl { font: 700 8px var(--ui); letter-spacing: .1em; color: var(--ink-muted); margin-top: 1px; }
+.vfader { position: absolute; width: 14px; }
+.vfader .groove { position: absolute; left: 3px; top: 0; bottom: 0; width: 4px; background: #1c1412; border: 2px solid var(--ink); }
+.vfader .cap { position: absolute; left: -5px; width: 24px; height: 12px; background: var(--wood); border: 2px solid var(--ink); }
+.vfader .cap::after { content: ""; position: absolute; left: 2px; right: 2px; top: 3px; height: 2px; background: var(--text-wood); }
+
+#status { left: 0; top: 696px; width: 1280px; height: 24px; background: var(--hud); border-top: 2px solid var(--ink); z-index: 25;
+  display: flex; align-items: center; padding: 0 10px; gap: 14px; color: #c9cde0; font: 700 10px var(--ui); letter-spacing: .08em; text-transform: uppercase; }
+#status .dot { display: inline-block; width: 8px; height: 8px; background: var(--rec); border: 2px solid var(--ink); margin-right: 4px; vertical-align: -1px; }
+#status .ok { color: var(--meter-ok); }
+.prompts { margin-left: auto; display: flex; gap: 12px; align-items: center; }
+.key { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 16px; padding: 0 4px; margin-right: 5px;
+  background: var(--paper-light); color: var(--ink); border: 2px solid var(--ink); box-shadow: inset -2px -2px 0 rgba(0,0,0,.18);
+  font: 700 8px var(--ui); letter-spacing: .04em; }
+
+/* ---------- FX popover ---------- */
+#fx { position: absolute; left: 296px; top: 160px; width: 300px; height: 198px; background: var(--paper); z-index: 30; display: none;
+  border: 2px solid var(--ink); box-shadow: inset 0 0 0 2px var(--sel-border), 4px 4px 0 rgba(0,0,0,.45); }
+#fx.show { display: block; }
+#fx .ft { height: 26px; background: var(--wood); color: var(--text-wood); border-bottom: 2px solid var(--ink); display: flex; align-items: center; padding: 0 8px; font-size: 8px; gap: 8px; }
+
+/* Tweaks (outside the composition) */
+#tweaks { position: fixed; right: 8px; bottom: 8px; background: #1b1414; color: #d8c8a0; font: 12px var(--ui); padding: 8px 10px; border: 1px solid #4a3a30; z-index: 99; }
+#tweaks label { display: block; margin: 2px 0; cursor: pointer; }
+#tweaks b { display: block; margin-bottom: 4px; color: var(--gold-light); }
+</style>
+</head>
+<body>
+<div id="stage">
+
+  <!-- MENU BAR -->
+  <div id="menubar" class="abs">
+    <span class="m">FILE</span><span class="m">EDIT</span><span class="m">TRACK</span><span class="m">VIEW</span><span class="m">HELP</span>
+    <span class="proj"><span style="color:var(--gold-pale)">PROJECT</span> <span id="pname">BEDROOM DEMO</span> <span class="saved">● SAVED</span></span>
+  </div>
+
+  <!-- DECK -->
+  <div id="deck" class="abs">
+    <!-- cassette + wordmark -->
+    <svg class="pix abs" style="left:16px;top:18px" width="64" height="40" viewBox="0 0 32 20">
+      <rect x="0" y="0" width="32" height="20" fill="#211810"/>
+      <rect x="1" y="1" width="30" height="18" fill="#d2a35e"/>
+      <rect x="1" y="1" width="30" height="2" fill="#f4d58a"/>
+      <rect x="4" y="5" width="24" height="8" fill="#211810"/>
+      <rect x="5" y="6" width="22" height="6" fill="#25283a"/>
+      <rect x="7" y="7" width="4" height="4" fill="#f0dfb5"/><rect x="8" y="8" width="2" height="2" fill="#211810"/>
+      <rect x="21" y="7" width="4" height="4" fill="#f0dfb5"/><rect x="22" y="8" width="2" height="2" fill="#211810"/>
+      <rect x="12" y="8" width="8" height="2" fill="#755445"/>
+      <rect x="8" y="15" width="16" height="4" fill="#68452f"/><rect x="9" y="16" width="2" height="2" fill="#211810"/><rect x="21" y="16" width="2" height="2" fill="#211810"/>
+    </svg>
+    <div class="abs px wordmark" style="left:90px;top:22px">TAPE<br><span style="display:block;margin-top:6px">DECK</span></div>
+
+    <!-- transport -->
+    <div class="abs tiny" style="left:232px;top:8px">TRANSPORT</div>
+    <button class="btn" id="b-rtz" style="left:232px;top:24px;width:52px;height:48px" title="Return to start (Home)">
+      <svg class="pix" width="24" height="16" viewBox="0 0 12 8"><rect x="0" y="0" width="2" height="8" fill="currentColor"/><polygon points="2,4 7,0 7,8" fill="currentColor"/><polygon points="7,4 12,0 12,8" fill="currentColor"/></svg></button>
+    <button class="btn" id="b-play" style="left:290px;top:24px;width:60px;height:48px" title="Play (Space)">
+      <svg class="pix" width="20" height="20" viewBox="0 0 10 10"><polygon points="1,0 10,5 1,10" fill="currentColor"/></svg></button>
+    <button class="btn" id="b-stop" style="left:356px;top:24px;width:52px;height:48px" title="Stop">
+      <svg class="pix" width="18" height="18" viewBox="0 0 9 9"><rect width="9" height="9" fill="currentColor"/></svg></button>
+    <button class="btn" id="b-rec" style="left:414px;top:24px;width:72px;height:48px;background:#7d2a24" title="Record (R)">
+      <svg class="pix" width="22" height="22" viewBox="0 0 11 11"><path d="M3 0h5v1h2v2h1v5h-1v2h-2v1h-5v-1h-2v-2h-1v-5h1v-2h2z" fill="#211810"/><path d="M3 1h5v1h1v1h1v5h-1v1h-1v1h-5v-1h-1v-1h-1v-5h1v-1h1z" fill="#ff6b5a"/><rect x="3" y="2" width="2" height="2" fill="#ffd2c4"/></svg>
+      <span style="color:#ffd2c4">REC</span></button>
+    <button class="btn" id="b-loop" style="left:492px;top:24px;width:52px;height:48px" title="Loop (L)">
+      <svg class="pix" width="24" height="16" viewBox="0 0 12 8"><path d="M2 1h7v2h1v-1h1v4h-4v-1h2v-2h-7v4h3v2h-4v-1h-1v-6h1z" fill="currentColor"/></svg></button>
+
+    <!-- tape counter -->
+    <div class="abs lcd" id="lcd" style="left:560px;top:10px;width:300px;height:76px">
+      <div class="abs lab" style="left:12px;top:8px">BAR · BEAT · TICK</div>
+      <div class="abs px rec-tag" style="right:12px;top:8px">● REC</div>
+      <div class="abs px big" id="counter" style="left:12px;top:24px">001.1.000</div>
+      <div class="abs px time" id="clock" style="left:12px;top:58px">00:00.000</div>
+      <div class="abs lab" style="right:12px;top:56px">LOOP 5–9</div>
+    </div>
+
+    <!-- tempo / meter / click -->
+    <div class="abs tiny" style="left:876px;top:8px">TEMPO</div>
+    <div class="abs field px" style="left:876px;top:24px;width:62px;height:28px;font-size:12px">120</div>
+    <button class="btn" style="left:942px;top:24px;width:44px;height:28px">TAP</button>
+    <div class="abs tiny" style="left:876px;top:58px">TIME</div>
+    <div class="abs field px" style="left:912px;top:56px;width:44px;height:24px;font-size:8px">4/4</div>
+    <div class="abs tiny" style="left:1000px;top:8px">CLICK</div>
+    <button class="btn on-gold" id="b-click" style="left:1000px;top:24px;width:60px;height:28px">ON</button>
+    <div class="abs tiny" style="left:1064px;top:8px">COUNT-IN</div>
+    <button class="btn" style="left:1064px;top:24px;width:64px;height:28px;white-space:nowrap">1 BAR ▾</button>
+    <div class="abs tiny" style="left:1000px;top:60px;color:var(--ink-text);opacity:.0">.</div>
+
+    <!-- master meter -->
+    <div class="abs tiny" style="left:1136px;top:8px">MASTER</div>
+    <canvas class="abs" id="mm" width="128" height="34" style="left:1136px;top:24px;image-rendering:pixelated"></canvas>
+    <div class="abs lab" style="left:1136px;top:62px;font:700 9px var(--ui);letter-spacing:.12em;color:var(--gold-pale)">L / R  ·  <span id="peak">-INF dB</span></div>
+  </div>
+
+  <!-- TRACK HEADERS -->
+  <div id="headers" class="abs">
+    <div class="abs rulerhead"><span class="px" style="font-size:8px;color:var(--gold-light)">TRACKS</span><span style="margin-left:auto;font:700 9px var(--ui);color:var(--gold-pale);letter-spacing:.1em">ZOOM</span>
+      <span class="btn" style="position:relative;width:22px;height:18px;font-size:11px">−</span><span class="btn" style="position:relative;width:22px;height:18px;font-size:11px">+</span></div>
+    <div id="hlist"></div>
+  </div>
+
+  <!-- TIMELINE -->
+  <div id="lanes" class="abs">
+    <div class="abs ruler" id="ruler"><div class="loop" style="left:240px;width:248px"></div></div>
+    <div id="llist" class="abs" style="left:0;top:28px;width:992px;height:516px"></div>
+    <div id="playhead"><div class="head"></div></div>
+  </div>
+
+  <!-- FX POPOVER -->
+  <div id="fx">
+    <div class="ft px">FX · <span id="fxname">VOX</span><span class="btn" id="fxclose" style="position:relative;margin-left:auto;width:22px;height:18px">✕</span></div>
+    <div id="fxbody" class="abs" style="left:0;top:28px;right:0;bottom:0"></div>
+  </div>
+
+  <!-- MIXER DRAWER -->
+  <div id="drawer" class="abs"></div>
+  <div id="drawerbar" class="abs">
+    <button class="btn" id="b-mixer" style="left:8px;top:4px;width:120px;height:22px">▲ MIXER</button>
+    <div class="abs tiny" style="left:144px;top:10px;color:var(--gold-pale)">EQ · COMP · REVERB · FADERS FOR EVERY TRACK</div>
+    <button class="btn" style="right:8px;top:4px;width:150px;height:22px">⤓ EXPORT MIXDOWN…</button>
+  </div>
+
+  <!-- STATUS -->
+  <div id="status" class="abs">
+    <span><span class="dot"></span><span id="st-arm">ARMED: VOX ← IN 1</span></span>
+    <span>48 KHZ · 128 SMP</span>
+    <span class="ok">LATENCY 5.3 MS · COMPENSATED</span>
+    <span>MONITOR: INPUT</span>
+    <span class="prompts">
+      <span><span class="key">SPACE</span>PLAY</span>
+      <span><span class="key">R</span>RECORD</span>
+      <span><span class="key">M</span>MUTE</span>
+      <span><span class="key">TAB</span>MIXER</span>
+    </span>
+  </div>
+</div>
+
+<div id="tweaks">
+  <b>Mockup states</b>
+  <label><input type="checkbox" id="tw-mixer"> Mixer drawer open</label>
+  <label><input type="checkbox" id="tw-empty"> Empty project</label>
+  <label><input type="checkbox" id="tw-fx"> FX popover (VOX)</label>
+  <label><input type="checkbox" id="tw-rec"> Recording</label>
+</div>
+
+<script>
+(function(){
+const BAR = 60, BEAT = 15, BARS = 16, ROW = 96;
+const TRACKS = [
+  {n:"VOX",  color:"#b5653f", arm:true,  mute:false, solo:false, inp:"IN 1",   vol:.72, pan:.5,  sel:true,
+   clips:[{s:4,l:4,name:"VERSE TAKE 3"},{s:9,l:3.5,name:"CHORUS"}]},
+  {n:"GTR L", color:"#637947", arm:false, mute:false, solo:false, inp:"IN 2",  vol:.64, pan:.25,
+   clips:[{s:0,l:8,name:"RHYTHM GTR"},{s:8,l:4,name:"RHYTHM GTR"},{s:12,l:4,name:"RHYTHM GTR"}]},
+  {n:"GTR R", color:"#74859a", arm:false, mute:true,  solo:false, inp:"IN 2",  vol:.6,  pan:.75,
+   clips:[{s:0,l:8,name:"DOUBLE"},{s:8,l:8,name:"DOUBLE"}]},
+  {n:"BASS",  color:"#6f5a8f", arm:false, mute:false, solo:false, inp:"IN 1",  vol:.7,  pan:.5,
+   clips:[{s:0,l:16,name:"BASS DI"}]},
+  {n:"KEYS",  color:"#d2a35e", arm:false, mute:false, solo:false, inp:"IN 1/2", vol:.68, pan:.5, clips:[]},
+];
+const $ = s => document.querySelector(s);
+const stage = $("#stage");
+let playing=false, recording=false, pos=4.0 /* bars */, liveClip=null, empty=false;
+
+function shade(hex, f){ const n=parseInt(hex.slice(1),16); let r=n>>16,g=n>>8&255,b=n&255;
+  const m=v=>Math.max(0,Math.min(255,Math.round(f<0?v*(1+f):v+(255-v)*f))); return `rgb(${m(r)},${m(g)},${m(b)})`; }
+function rnd(seed){ let s=seed>>>0; return ()=>((s=Math.imul(s^s>>>15,2246822507)^Math.imul(s^s>>>13,3266489909))>>>0)/4294967296; }
+
+function ledKnob(v, size=28, color="#f4d58a", dim="#5a4636", body="#68452f"){ // 8 LED dots on a 270° arc, pixel-snapped
+  const pts=[[3,20],[1,13],[3,6],[9,2],[17,2],[23,6],[25,13],[23,20]];
+  const lit=Math.round(v*8);
+  let s=`<svg class="pix" width="${size}" height="${size}" viewBox="-2 -2 32 28">`;
+  pts.forEach((p,i)=>{ s+=`<rect x="${p[0]-2}" y="${p[1]-2}" width="6" height="6" fill="#211810"/><rect x="${p[0]-1}" y="${p[1]-1}" width="4" height="4" fill="${i<lit?color:dim}"/>`; });
+  s+=`<rect x="8" y="7" width="12" height="12" fill="#211810"/><rect x="10" y="9" width="8" height="8" fill="${body}"/><rect x="10" y="9" width="8" height="2" fill="#805637"/>`;
+  return s+`</svg>`;
+}
+function hslider(x,y,w,v,label,valtxt){
+  return `<div class="vlab" style="left:${x}px;top:${y-12}px">${label}</div>
+  <div class="slider" style="left:${x}px;top:${y}px;width:${w}px"><div class="groove"></div><div class="fill" style="width:${Math.round((w-4)*v)}px"></div>
+  <div class="cap" style="left:${Math.round((w-12)*v)}px"></div></div><div class="val px" style="left:${x+w+8}px;top:${y+3}px">${valtxt}</div>`;
+}
+
+function build(){
+  // ruler
+  const ruler=$("#ruler"); ruler.querySelectorAll(".bar,.beat").forEach(e=>e.remove());
+  for(let b=0;b<BARS;b++){ const d=document.createElement("div"); d.className="bar px"; d.style.left=(16+b*BAR)+"px"; d.textContent=b+1; ruler.appendChild(d);
+    for(let k=1;k<4;k++){ const t=document.createElement("div"); t.className="beat"; t.style.left=(16+b*BAR+k*BEAT)+"px"; ruler.appendChild(t);} }
+  const lanes=$("#lanes"); lanes.querySelectorAll(".gridline").forEach(e=>e.remove());
+  for(let b=0;b<=BARS*4;b++){ const g=document.createElement("div"); g.className="gridline"+(b%4==0?" barl":""); g.style.left=(16+b*BEAT)+"px"; lanes.appendChild(g); }
+
+  const hl=$("#hlist"), ll=$("#llist"); hl.innerHTML=""; ll.innerHTML="";
+  const list = empty ? [{n:"TRACK 1",color:"#b5653f",arm:true,mute:false,solo:false,inp:"IN 1",vol:.72,pan:.5,sel:true,clips:[]}] : TRACKS;
+  list.forEach((t,i)=>{
+    const y=28+i*ROW;
+    const h=document.createElement("div"); h.className="thead"+(t.sel?" sel":""); h.style.top=y+"px";
+    h.innerHTML=`<div class="chip px" style="background:${t.color}">${i+1}</div><div class="name">${t.n}</div>
+      <button class="btn" data-fx="${i}" style="left:216px;top:6px;width:44px;height:22px">FX</button>
+      <button class="btn ${t.arm?'on-red':''}" data-arm="${i}" style="left:8px;top:36px;width:58px;height:22px;white-space:nowrap;gap:4px" title="Arm for recording"><span style="width:6px;height:6px;background:${t.arm?'#ffd2c4':'#c8453a'};border:2px solid #211810;box-sizing:content-box"></span>ARM</button>
+      <button class="btn ${t.mute?'on-amber':''}" data-mute="${i}" style="left:70px;top:36px;width:26px;height:22px" title="Mute">M</button>
+      <button class="btn ${t.solo?'on-gold':''}" data-solo="${i}" style="left:100px;top:36px;width:26px;height:22px" title="Solo">S</button>
+      <button class="btn paper" style="left:132px;top:36px;width:70px;height:22px;font-size:10px">${t.inp} ▾</button>
+      <div class="abs" style="left:210px;top:60px">${ledKnob(t.pan,32)}</div><div class="vlab" style="left:244px;top:72px">PAN</div>
+      ${hslider(8,76,140,t.vol,"VOL",(t.vol>.7?"+0.0":"-"+((.72-t.vol)*30+1).toFixed(1)))}
+      <canvas class="abs tm" data-i="${i}" width="12" height="88" style="left:268px;top:4px;image-rendering:pixelated"></canvas>`;
+    hl.appendChild(h);
+    const lane=document.createElement("div"); lane.className="lane"+(i%2?" alt":"")+(t.sel?" sel":""); lane.style.top=(y-28)+"px";
+    if(!t.clips.length){ lane.innerHTML = empty
+      ? `<div class="empty-hint" style="width:700px"><span class="key">R</span>ARM IS ON — PRESS RECORD TO START YOUR FIRST TAKE, OR DROP A WAV HERE</div>`
+      : `<div class="empty-hint" style="width:360px"><span style="font-size:14px">⤓</span>DROP A WAV HERE OR ARM + RECORD</div>`; }
+    t.clips.forEach((c,ci)=>{
+      const el=document.createElement("div"); el.className="clip"+(i==0&&ci==0?" selc":"");
+      const w=c.l*BAR-2; el.style.left=(16+c.s*BAR)+"px"; el.style.width=w+"px"; el.style.background=t.color;
+      el.innerHTML=`<div class="ct">${c.name}</div>`;
+      const cv=document.createElement("canvas"); cv.width=w-4; cv.height=60; el.appendChild(cv); lane.appendChild(el);
+      drawWave(cv, t.color, i*31+ci*7+3, t.mute);
+    });
+    ll.appendChild(lane);
+  });
+  const ar=document.createElement("div"); ar.className="addrow"; ar.style.top=(28+list.length*ROW)+"px";
+  ar.innerHTML=`<button class="btn" style="left:8px;top:8px;width:270px;height:24px">+ ADD TRACK</button>`; hl.appendChild(ar);
+
+  hl.querySelectorAll("[data-arm]").forEach(b=>b.onclick=()=>{ const t=TRACKS[b.dataset.arm]; if(t){t.arm=!t.arm; build();} });
+  hl.querySelectorAll("[data-mute]").forEach(b=>b.onclick=()=>{ const t=TRACKS[b.dataset.mute]; if(t){t.mute=!t.mute; build();} });
+  hl.querySelectorAll("[data-solo]").forEach(b=>b.onclick=()=>{ const t=TRACKS[b.dataset.solo]; if(t){t.solo=!t.solo; build();} });
+  hl.querySelectorAll("[data-fx]").forEach(b=>b.onclick=()=>openFx(+b.dataset.fx));
+  buildDrawer(list); placePlayhead();
+  if(liveClip && recording) liveClip=null, startLive();
+}
+function drawWave(cv,color,seed,muted){
+  const g=cv.getContext("2d"), r=rnd(seed), W=cv.width, H=cv.height, mid=H/2;
+  g.fillStyle=muted? "rgba(33,24,16,.25)" : shade(color,-.55);
+  let env=.5;
+  for(let x=2;x<W-2;x+=3){
+    if(x%96<3) env=.35+r()*.6;
+    const a=Math.max(1, Math.round((env*(.45+.55*r()))*(mid-4)/2)*2);
+    g.fillRect(x, mid-a, 2, a*2);
+  }
+  g.fillStyle="rgba(255,240,200,.35)"; g.fillRect(0,mid,W,1);
+}
+
+/* meters */
+function meter(cv, level, vertical){
+  const g=cv.getContext("2d"), W=cv.width, H=cv.height; g.fillStyle="#211810"; g.fillRect(0,0,W,H);
+  const n = vertical? Math.floor((H-2)/4) : Math.floor((W-2)/4);
+  for(let k=0;k<n;k++){
+    const f=k/n, on = f < level;
+    const col = f>.88? "#ff6b5a" : f>.7? "#e8c15a" : "#8fae5a";
+    g.fillStyle = on? col : (f>.88? "#4a2420" : f>.7? "#4a3f22" : "#2c3522");
+    if(vertical) g.fillRect(2, H-4-k*4, W-4, 3); else g.fillRect(2+k*4, 2, 3, H-4);
+  }
+}
+function masterMeter(l,r){
+  const cv=$("#mm"), g=cv.getContext("2d"); g.fillStyle="#211810"; g.fillRect(0,0,128,34);
+  [l,r].forEach((lv,j)=>{ const c=document.createElement("canvas"); c.width=128; c.height=16; meter(c,lv,false); g.drawImage(c,0,j*17+1); });
+  $("#peak").textContent = (l+r)>.01 ? ((Math.max(l,r)-1)*18).toFixed(1)+" dB" : "-INF dB";
+}
+
+/* playhead + counter */
+function placePlayhead(){
+  $("#playhead").style.left=(16+pos*BAR-1)+"px";
+  const bar=Math.floor(pos)+1, beat=Math.floor((pos%1)*4)+1, tick=Math.floor(((pos*4)%1)*960);
+  $("#counter").textContent=String(bar).padStart(3,"0")+"."+beat+"."+String(tick).padStart(3,"0");
+  const secs=pos*2; const m=Math.floor(secs/60), s=(secs%60);
+  $("#clock").textContent=String(m).padStart(2,"0")+":"+s.toFixed(3).padStart(6,"0");
+}
+function startLive(from){
+  const lane=$("#llist").children[0]; if(!lane) return;
+  const st = (from===undefined)? pos : from;
+  liveClip=document.createElement("div"); liveClip.className="clip live"; liveClip.dataset.start=st;
+  liveClip.style.left=(16+st*BAR)+"px"; liveClip.style.width=Math.max(4,(pos-st)*BAR)+"px"; liveClip.innerHTML=`<div class="ct">● TAKE 4</div>`;
+  const cv=document.createElement("canvas"); cv.width=BAR*8; cv.height=60; liveClip.appendChild(cv); drawWave(cv,"#c8453a",99,false);
+  lane.appendChild(liveClip);
+}
+let last=performance.now(), tphase=0;
+function tick(now){
+  const dt=(now-last)/1000; last=now; tphase+=dt;
+  if(playing||recording){ pos+=dt/2; if(pos>=BARS-.02) pos=0; placePlayhead();
+    if(liveClip){ const w=Math.max(4,(pos-liveClip.dataset.start)*BAR); liveClip.style.width=w+"px"; } }
+  const active=playing||recording;
+  document.querySelectorAll("canvas.tm").forEach(cv=>{ const i=+cv.dataset.i, t=(empty?null:TRACKS[i]);
+    let lv=0; if(active && t && !t.mute && t.clips.some(c=>pos>=c.s&&pos<c.s+c.l)) lv=.45+.3*Math.abs(Math.sin(tphase*7+i*1.7))+.1*Math.random();
+    if(t ? t.arm : true) lv=Math.max(lv, recording? .62+.25*Math.random() : .25+.15*Math.random()); // input monitor while armed
+    meter(cv,Math.min(lv,.97),true); });
+  const ml= active? .58+.22*Math.abs(Math.sin(tphase*6))+.08*Math.random() : 0;
+  masterMeter(ml, active? ml*.94+.04*Math.random():0);
+  requestAnimationFrame(tick);
+}
+
+/* drawer + fx */
+function buildDrawer(list){
+  const d=$("#drawer"); d.innerHTML="";
+  list.forEach((t,i)=>d.appendChild(strip(t.n,t.color,t.vol,i)));
+  d.appendChild(strip("MASTER","#d2a35e",.75,99,true));
+}
+function strip(name,color,vol,i,master){
+  const s=document.createElement("div"); s.className="strip"+(master?" master":"");
+  const k=(x,y,v,l)=>`<div class="knob" style="left:${x}px;top:${y}px">${ledKnob(v,28,"#b5653f","#d8c08a")}<div class="kl">${l}</div></div>`;
+  s.innerHTML=`<div class="sn"><span style="width:10px;height:10px;background:${color};border:2px solid #211810;display:inline-block"></span>${name}</div>
+    ${k(4,30,.5,"LOW")}${k(4,76,.62,"MID")}${k(4,122,.45,"HIGH")}
+    ${k(44,30,master?.3:.35,"COMP")}${k(44,76,.25,"REV")}${master?"":k(44,122,.5,"PAN")}
+    <div class="vfader" style="left:${master?100:92}px;top:34px;height:150px"><div class="groove"></div><div class="cap" style="top:${Math.round((1-vol)*138)}px"></div></div>
+    <canvas class="abs" width="10" height="150" style="left:${master?126:112}px;top:34px;image-rendering:pixelated" data-strip="${i}"></canvas>
+    <div class="abs px" style="left:${master?92:84}px;top:194px;font-size:8px;color:var(--ink-head)">${vol>.7?"0.0":"-"+((.72-vol)*30+1).toFixed(1)}</div>`;
+  requestAnimationFrame(()=>{ const c=s.querySelector("canvas"); meter(c, master?.7:.5, true); });
+  return s;
+}
+function openFx(i){
+  const t=(empty?{n:"TRACK 1"}:TRACKS[i]); $("#fxname").textContent=t.n;
+  const k=(x,v,l)=>`<div class="knob" style="left:${x}px;top:22px;width:48px">${ledKnob(v,36,"#b5653f","#d8c08a")}<div class="kl" style="font-size:9px">${l}</div></div>`;
+  $("#fxbody").innerHTML=`<div class="abs tiny" style="left:10px;top:6px;color:var(--ink-muted)">EQ</div>
+    ${k(10,.5,"80 HZ")}${k(60,.62,"1 KHZ")}${k(110,.45,"12 KHZ")}
+    <div class="abs tiny" style="left:180px;top:6px;color:var(--ink-muted)">DYN · SPACE</div>
+    ${k(176,.35,"COMP")}${k(232,.25,"REVERB")}
+    <div class="abs" style="left:10px;top:98px;right:10px;height:2px;background:var(--border-card)"></div>
+    <button class="btn" style="left:10px;top:108px;width:120px;height:26px">BYPASS ALL</button>
+    <button class="btn paper" style="left:140px;top:108px;width:148px;height:26px">RESET</button>
+    <div class="abs" style="left:10px;top:146px;font:700 9px var(--ui);letter-spacing:.08em;color:var(--ink-muted)">REVERB ROOM IS SHARED · SET IN SETTINGS</div>`;
+  $("#fx").style.top=(148+i*ROW)+"px"; $("#fx").classList.add("show"); $("#tw-fx").checked=true;
+}
+
+/* controls */
+function setPlay(v){ playing=v; $("#b-play").classList.toggle("on-gold",v); }
+function setRec(v){ recording=v; stage.classList.toggle("recording",v); $("#lcd").classList.toggle("recording",v);
+  $("#b-rec").style.background=v?"#c8453a":"#7d2a24"; $("#tw-rec").checked=v;
+  if(v){ startLive(arguments[1]); } else if(liveClip){ liveClip.classList.remove("live"); liveClip.style.background="#b5653f"; liveClip.querySelector(".ct").textContent="TAKE 4"; liveClip=null; } }
+function setMixer(v){ $("#drawer").classList.toggle("open",v); $("#b-mixer").textContent=v?"▼ MIXER":"▲ MIXER"; $("#tw-mixer").checked=v; }
+$("#b-play").onclick=()=>setPlay(!playing);
+$("#b-stop").onclick=()=>{ setPlay(false); setRec(false); };
+$("#b-rtz").onclick=()=>{ pos=0; placePlayhead(); };
+$("#b-rec").onclick=()=>setRec(!recording);
+$("#b-loop").onclick=e=>e.currentTarget.classList.toggle("on-gold");
+$("#b-click").onclick=e=>{ const b=e.currentTarget; b.classList.toggle("on-gold"); b.textContent=b.classList.contains("on-gold")?"ON":"OFF"; };
+$("#b-mixer").onclick=()=>setMixer(!$("#drawer").classList.contains("open"));
+$("#fxclose").onclick=()=>{ $("#fx").classList.remove("show"); $("#tw-fx").checked=false; };
+$("#tw-mixer").onchange=e=>setMixer(e.target.checked);
+$("#tw-rec").onchange=e=>setRec(e.target.checked);
+$("#tw-fx").onchange=e=>e.target.checked?openFx(0):$("#fx").classList.remove("show");
+function setEmpty(v){ empty=v; pos=empty?0:4; setRec(false); setPlay(false); build();
+  $("#st-arm").textContent=empty?"ARMED: TRACK 1 ← IN 1":"ARMED: VOX ← IN 1"; $("#pname").textContent=empty?"UNTITLED":"BEDROOM DEMO";
+  document.querySelector(".loop").style.display=empty?"none":""; }
+$("#tw-empty").onchange=e=>setEmpty(e.target.checked);
+addEventListener("keydown",e=>{ if(e.code==="Space"){ e.preventDefault(); setPlay(!playing);} else if(e.key==="r"||e.key==="R") setRec(!recording);
+  else if(e.key==="Tab"){ e.preventDefault(); setMixer(!$("#drawer").classList.contains("open")); } else if(e.key==="Home"){ pos=0; placePlayhead(); } });
+
+/* fit: integer scale when the window allows it (crisp pixels), otherwise fit */
+function fit(){ let s=Math.min(innerWidth/1280, innerHeight/720); if(s>=1) s=Math.floor(s);
+  stage.style.transform=`scale(${s})`; stage.style.left=Math.max(0,(innerWidth-1280*s)/2)+"px"; stage.style.top=Math.max(0,(innerHeight-720*s)/2)+"px"; }
+addEventListener("resize",fit); fit();
+
+/* URL state for screenshots: ?state=rec&mixer=1&fx=1&empty=1&play=1 */
+const q=new URLSearchParams(location.search);
+if(q.get("clean")){ $("#tweaks").style.display="none"; $("#drawer").style.transition="none"; }
+document.fonts.ready.then(()=>{
+  build();
+  if(q.get("empty")){ $("#tw-empty").checked=true; setEmpty(true); }
+  if(q.get("mixer")) setMixer(true);
+  if(q.get("fx")) openFx(0);
+  if(q.get("state")==="rec"){ pos=14.4; placePlayhead(); setRec(true, 12.75); }
+  if(q.get("play")) setPlay(true);
+  requestAnimationFrame(tick);
+});
+})();
+</script>
+</body>
+</html>

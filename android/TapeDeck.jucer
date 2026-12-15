@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!--
+  Android build of TapeDeck (JUCE's CMake API has no Android support, so Android goes through
+  Projucer -> Android Studio/Gradle). Desktop builds stay on CMake (build.bat).
+  Module paths point at the JUCE checkout CMake fetches: run build.bat once first.
+  Regenerate + build with android/build_android.bat.
+-->
+<JUCERPROJECT id="TpDk01" name="TapeDeck" projectType="guiapp" version="0.1.0"
+              companyName="Isaac" companyCopyright="Copyright (c) 2026 Isaac Flores" bundleIdentifier="com.isaac.tapedeck" cppLanguageStandard="20"
+              displaySplashScreen="0" jucerFormatVersion="1"
+              defines="JUCE_WEB_BROWSER=0&#10;JUCE_USE_CURL=0">
+  <MAINGROUP id="grp001" name="TapeDeck">
+    <GROUP id="grp002" name="Source">
+      <FILE id="src000" name="AudioEngine.cpp" compile="1" resource="0" file="../Source/AudioEngine.cpp"/>
+      <FILE id="src001" name="AudioEngine.h" compile="0" resource="0" file="../Source/AudioEngine.h"/>
+      <FILE id="src002" name="ClipComponent.cpp" compile="1" resource="0" file="../Source/ClipComponent.cpp"/>
+      <FILE id="src003" name="ClipComponent.h" compile="0" resource="0" file="../Source/ClipComponent.h"/>
+      <FILE id="src004" name="ConsoleLookAndFeel.cpp" compile="1" resource="0" file="../Source/ConsoleLookAndFeel.cpp"/>
+      <FILE id="src005" name="ConsoleLookAndFeel.h" compile="0" resource="0" file="../Source/ConsoleLookAndFeel.h"/>
+      <FILE id="src006" name="FxPanel.h" compile="0" resource="0" file="../Source/FxPanel.h"/>
+      <FILE id="src007" name="KnobLookAndFeel.cpp" compile="1" resource="0" file="../Source/KnobLookAndFeel.cpp"/>
+      <FILE id="src008" name="KnobLookAndFeel.h" compile="0" resource="0" file="../Source/KnobLookAndFeel.h"/>
+      <FILE id="src009" name="Main.cpp" compile="1" resource="0" file="../Source/Main.cpp"/>
+      <FILE id="src010" name="MainComponent.cpp" compile="1" resource="0" file="../Source/MainComponent.cpp"/>
+      <FILE id="src011" name="MainComponent.h" compile="0" resource="0" file="../Source/MainComponent.h"/>
+      <FILE id="src012" name="MixerChannel.cpp" compile="1" resource="0" file="../Source/MixerChannel.cpp"/>
+      <FILE id="src013" name="MixerChannel.h" compile="0" resource="0" file="../Source/MixerChannel.h"/>
+      <FILE id="src014" name="MixerChannelComponent.cpp" compile="1" resource="0" file="../Source/MixerChannelComponent.cpp"/>
+      <FILE id="src015" name="MixerChannelComponent.h" compile="0" resource="0" file="../Source/MixerChannelComponent.h"/>
+      <FILE id="src016" name="MusicalTime.h" compile="0" resource="0" file="../Source/MusicalTime.h"/>
+      <FILE id="src017" name="PeakMeter.h" compile="0" resource="0" file="../Source/PeakMeter.h"/>
+      <FILE id="src018" name="PixelUI.h" compile="0" resource="0" file="../Source/PixelUI.h"/>
+      <FILE id="src019" name="Project.cpp" compile="1" resource="0" file="../Source/Project.cpp"/>
+      <FILE id="src020" name="Project.h" compile="0" resource="0" file="../Source/Project.h"/>
+      <FILE id="src021" name="SettingsPanel.cpp" compile="1" resource="0" file="../Source/SettingsPanel.cpp"/>
+      <FILE id="src022" name="SettingsPanel.h" compile="0" resource="0" file="../Source/SettingsPanel.h"/>
+      <FILE id="src023" name="SyncedViewport.h" compile="0" resource="0" file="../Source/SyncedViewport.h"/>
+      <FILE id="src024" name="Theme.h" compile="0" resource="0" file="../Source/Theme.h"/>
+      <FILE id="src025" name="TimelineComponent.cpp" compile="1" resource="0" file="../Source/TimelineComponent.cpp"/>
+      <FILE id="src026" name="TimelineComponent.h" compile="0" resource="0" file="../Source/TimelineComponent.h"/>
+      <FILE id="src027" name="Track.cpp" compile="1" resource="0" file="../Source/Track.cpp"/>
+      <FILE id="src028" name="Track.h" compile="0" resource="0" file="../Source/Track.h"/>
+      <FILE id="src029" name="TrackComponent.cpp" compile="1" resource="0" file="../Source/TrackComponent.cpp"/>
+      <FILE id="src031" name="TouchMenuSheet.h" compile="0" resource="0" file="../Source/TouchMenuSheet.h"/>
+      <FILE id="src034" name="MobileSheet.h" compile="0" resource="0" file="../Source/MobileSheet.h"/>
+      <FILE id="src035" name="Library.h" compile="0" resource="0" file="../Source/Library.h"/>
+      <FILE id="src036" name="LibraryComponent.h" compile="0" resource="0" file="../Source/LibraryComponent.h"/>
+      <FILE id="src037" name="TrackPage.h" compile="0" resource="0" file="../Source/TrackPage.h"/>
+      <FILE id="src038" name="SplashComponent.h" compile="0" resource="0" file="../Source/SplashComponent.h"/>
+      <FILE id="src039" name="InputChoices.h" compile="0" resource="0" file="../Source/InputChoices.h"/>
+      <FILE id="src041" name="AboutPanel.h" compile="0" resource="0" file="../Source/AboutPanel.h"/>
+      <FILE id="src042" name="AbletonExport.h" compile="0" resource="0" file="../Source/AbletonExport.h"/>
+      <FILE id="src043" name="LyricsSheet.h" compile="0" resource="0" file="../Source/LyricsSheet.h"/>
+      <FILE id="src044" name="DawExport.h" compile="0" resource="0" file="../Source/DawExport.h"/>
+      <FILE id="src045" name="AudioProbe.h" compile="0" resource="0" file="../Source/AudioProbe.h"/>
+      <FILE id="src040" name="BleedRemoval.h" compile="0" resource="0" file="../Source/BleedRemoval.h"/>
+      <FILE id="src032" name="AudioPool.h" compile="0" resource="0" file="../Source/AudioPool.h"/>
+      <FILE id="src033" name="ClipRender.h" compile="0" resource="0" file="../Source/ClipRender.h"/>
+      <FILE id="src030" name="TrackComponent.h" compile="0" resource="0" file="../Source/TrackComponent.h"/>
+    </GROUP>
+    <GROUP id="grp003" name="Resources">
+      <FILE id="res001" name="PressStart2P-Regular.ttf" compile="0" resource="1" file="../Resources/fonts/PressStart2P-Regular.ttf"/>
+      <FILE id="res002" name="icon.png" compile="0" resource="0" file="../Resources/icon.png"/>
+      <FILE id="bkIcon" name="book.ico" compile="0" resource="0" file="../Resources/icons/book.ico"/>
+      <FILE id="res020" name="cassette_48.png" compile="0" resource="0" file="../Resources/icons/cassette_48.png"/>
+      <FILE id="res021" name="cassette_32.png" compile="0" resource="0" file="../Resources/icons/cassette_32.png"/>
+      <FILE id="res030" name="LICENSE.txt" compile="0" resource="1" file="../Resources/legal/LICENSE.txt"/>
+      <FILE id="res031" name="THIRD_PARTY_NOTICES.txt" compile="0" resource="1" file="../Resources/legal/THIRD_PARTY_NOTICES.txt"/>
+      <FILE id="res032" name="LiveSet.xml" compile="0" resource="1" file="../Resources/ableton/LiveSet.xml"/>
+      <FILE id="res033" name="AudioTrack.xml" compile="0" resource="1" file="../Resources/ableton/AudioTrack.xml"/>
+      <FILE id="res034" name="AudioClip.xml" compile="0" resource="1" file="../Resources/ableton/AudioClip.xml"/>
+      <FILE id="res010" name="splash_book.png" compile="0" resource="1" file="../Resources/splash/splash_book.png"/>
+      <FILE id="res017" name="splash_logo.png" compile="0" resource="1" file="../Resources/splash/splash_logo.png"/>
+    </GROUP>
+  </MAINGROUP>
+  <MODULES>
+    <MODULE id="juce_audio_basics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_devices" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_formats" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_processors" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_utils" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_core" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_data_structures" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_dsp" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_events" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_graphics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_gui_basics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_gui_extra" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+  </MODULES>
+  <JUCEOPTIONS JUCE_USE_ANDROID_OBOE="1" JUCE_STRICT_REFCOUNTEDPOINTER="1"/>
+  <EXPORTFORMATS>
+    <ANDROIDSTUDIO targetFolder="Builds/Android" androidMinimumSDK="26" androidTargetSDK="35"
+                   androidTheme="@style/TapeDeckTheme" androidAdditionalResourceFolders="res"
+                   microphonePermissionNeeded="1" androidEnableContentSharing="1" androidScreenOrientation="unspecified"
+                   bigIcon="res020" smallIcon="res021"
+                   extraCompilerFlags="-include AppConfig.h">
+      <CONFIGURATIONS>
+        <CONFIGURATION isDebug="1" name="Debug" recommendedWarnings="LLVM" androidArchitectures="arm64-v8a x86_64"/>
+        <CONFIGURATION isDebug="0" name="Release" recommendedWarnings="LLVM" androidArchitectures="arm64-v8a x86_64"/>
+      </CONFIGURATIONS>
+      <MODULEPATHS>
+        <MODULEPATH id="juce_audio_basics" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_audio_devices" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_audio_formats" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_audio_processors" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_audio_utils" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_core" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_data_structures" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_dsp" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_events" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_graphics" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_gui_basics" path="../build/_deps/juce-src/modules"/>
+        <MODULEPATH id="juce_gui_extra" path="../build/_deps/juce-src/modules"/>
+      </MODULEPATHS>
+    </ANDROIDSTUDIO>
+  </EXPORTFORMATS>
+</JUCERPROJECT>

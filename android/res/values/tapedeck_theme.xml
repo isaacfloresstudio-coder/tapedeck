@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TapeDeck's activity theme: dark wood behind everything, so start-up never flashes white. -->
+<resources>
+  <color name="tapedeck_wood">#FF2A1D1A</color>
+  <style name="TapeDeckTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+    <item name="android:windowBackground">@color/tapedeck_wood</item>
+    <item name="android:statusBarColor">@color/tapedeck_wood</item>
+    <item name="android:navigationBarColor">@color/tapedeck_wood</item>
+  </style>
+</resources>

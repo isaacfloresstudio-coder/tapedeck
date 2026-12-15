@@ -1,0 +1,36 @@
+name: Build macOS
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch: {}
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure (CMake)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Locate .app bundle
+        id: locate
+        run: |
+          APP_PATH=$(find build -maxdepth 4 -name "TapeDeck.app" -print -quit)
+          echo "Found app bundle at: $APP_PATH"
+          echo "app_path=$APP_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload .app bundle as build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TapeDeck-macOS
+          path: ${{ steps.locate.outputs.app_path }}
+          if-no-files-found: error
