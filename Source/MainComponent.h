@@ -13,6 +13,8 @@
 #include "LibraryComponent.h"
 #include "TrackPage.h"
 #include "SplashComponent.h"
+#include "UpdateCheck.h"
+#include "AboutPanel.h"
 #include "LyricsSheet.h"
 #include <vector>
 
@@ -182,6 +184,11 @@ private:
     juce::File libraryRoot;
     std::unique_ptr<LibraryComponent> library;
     std::unique_ptr<SplashComponent> splash; // loading screen, over everything at launch
+    std::unique_ptr<UpdateNotice> updateNotice; // "a newer TapeDeck is available" card
+    void checkForUpdates(bool quiet);
+    void showUpdateNotice(const juce::String& latest, const juce::String& url);
+    bool updateChecksOn();
+    void configureAbout(AboutPanel& panel);
     std::unique_ptr<juce::XmlElement> savedDeviceState; // from settings; opened by openAudioDevice
     void openAudioDevice();
     // Library location (shown in the library footer; desktop can move it).

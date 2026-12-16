@@ -701,6 +701,8 @@ void MainComponent::resized()
         splash->setBounds(getLocalBounds());
         splash->toFront(false);
     }
+    if (updateNotice != nullptr)
+        updateNotice->setTopLeftPosition(getWidth() - updateNotice->getWidth() - 24, getHeight() - updateNotice->getHeight() - 48);
     auto area = getLocalBounds();
     if (mobileSheet != nullptr)
         mobileSheet->setBounds(getLocalBounds());
@@ -972,6 +974,7 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             {
                 if (sp == nullptr) return;
                 AboutPanel panel;
+                sp->configureAbout(panel);
                 panel.setLookAndFeel(&sp->getLookAndFeel());
                 juce::Image image(juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true);
                 {
@@ -1313,6 +1316,86 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
                 safeThis->showFxForTrack(0, *safeThis->trackComponents.getFirst());
         });
     }
+
+    // Update check (opt-in, Help > About). Test hooks: --ui-update-notice=<version> shows the card;
+    // --ui-update-check=<txt> runs the real check, writes the result and quits.
+    for (auto& arg : args)
+    {
+        if (arg.startsWith("--ui-update-notice="))
+            showUpdateNotice(arg.fromFirstOccurrenceOf("=", false, false), "https://github.com/" + UpdateCheck::repo + "/releases/latest");
+        if (arg.startsWith("--ui-update-check="))
+        {
+            const juce::File out(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            const auto current = juce::JUCEApplication::getInstance()->getApplicationVersion();
+            UpdateCheck::run(current, [out, current](UpdateCheck::Result r)
+            {
+                out.replaceWithText("current=" + current + " latest=" + r.latest + " newer=" + juce::String((int) r.newer)
+                                    + " url=" + r.url + " error=" + r.error);
+                juce::JUCEApplication::quit();
+            });
+        }
+    }
+   #if ! JUCE_ANDROID
+    if (!anyUiFlag && updateChecksOn())
+    {
+        juce::Component::SafePointer<MainComponent> safeThis(this);
+        juce::Timer::callAfterDelay(4000, [safeThis] { if (safeThis != nullptr) safeThis->checkForUpdates(true); });
+    }
+   #endif
+}
+
+bool MainComponent::updateChecksOn()
+{
+    auto* s = appProperties.getUserSettings();
+    return s != nullptr && s->getBoolValue(UpdateCheck::settingKey, false);
+}
+
+void MainComponent::configureAbout(AboutPanel& panel)
+{
+   #if ! JUCE_ANDROID
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+    panel.setUpdateControls(updateChecksOn(),
+        [safeThis](bool on)
+        {
+            if (safeThis != nullptr && !safeThis->uiTestMode)
+                if (auto* s = safeThis->appProperties.getUserSettings())
+                    s->setValue(UpdateCheck::settingKey, on);
+        },
+        [safeThis] { if (safeThis != nullptr) safeThis->checkForUpdates(false); });
+   #else
+    juce::ignoreUnused(panel);
+   #endif
+}
+
+void MainComponent::checkForUpdates(bool quiet)
+{
+    if (!quiet)
+        setStatus("Checking for updates...");
+    const auto current = juce::JUCEApplication::getInstance()->getApplicationVersion();
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+    UpdateCheck::run(current, [safeThis, quiet, current](UpdateCheck::Result r)
+    {
+        if (safeThis == nullptr)
+            return;
+        if (r.newer)
+            safeThis->showUpdateNotice(r.latest, r.url);
+        else if (quiet)
+            return;
+        else if (r.error.isNotEmpty())
+            safeThis->setStatus("Couldn't check for updates: " + r.error + ".");
+        else
+            safeThis->setStatus("TapeDeck " + current + " is the latest version.");
+    });
+}
+
+void MainComponent::showUpdateNotice(const juce::String& latest, const juce::String& url)
+{
+    updateNotice = std::make_unique<UpdateNotice>(latest, juce::JUCEApplication::getInstance()->getApplicationVersion(), url);
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+    updateNotice->onClose = [safeThis] { if (safeThis != nullptr) safeThis->updateNotice.reset(); };
+    addAndMakeVisible(*updateNotice);
+    updateNotice->toFront(false);
+    resized();
 }
 
 void MainComponent::toggleTouchMenu()
@@ -2190,7 +2273,9 @@ void MainComponent::aboutClicked()
     }
 
     juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned(new AboutPanel());
+    auto* about = new AboutPanel();
+    configureAbout(*about);
+    options.content.setOwned(about);
     options.dialogTitle = "About TapeDeck";
     options.dialogBackgroundColour = Theme::woodDark;
     options.escapeKeyTriggersCloseButton = true;
@@ -3003,6 +3088,8 @@ void MainComponent::showLibrary()
         self.library->toFront(true);
         if (self.mobileSheet != nullptr)
             self.mobileSheet->toFront(true);
+        if (self.updateNotice != nullptr)
+            self.updateNotice->toFront(false);
         if (self.splash != nullptr)
             self.splash->toFront(false);
     });
