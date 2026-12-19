@@ -5,6 +5,16 @@
 #include "AbletonExport.h"
 #include "Theme.h"
 
+// The app version: CMake (desktop) defines JUCE_APPLICATION_VERSION_STRING, the Projucer
+// (Android) project defines JUCE_APP_VERSION.
+#if defined (JUCE_APPLICATION_VERSION_STRING)
+ #define TAPEDECK_VERSION_STRING JUCE_APPLICATION_VERSION_STRING
+#elif defined (JUCE_APP_VERSION)
+ #define TAPEDECK_VERSION_STRING JUCE_STRINGIFY (JUCE_APP_VERSION)
+#else
+ #define TAPEDECK_VERSION_STRING "0.1.0"
+#endif
+
 /**
  * File > Export to Another DAW: the two formats besides the Ableton Live Set (AbletonExport.h).
  *
@@ -270,7 +280,7 @@ namespace DawExport
         project.setAttribute("version", "1.0");
         auto* app = project.createNewChildElement("Application");
         app->setAttribute("name", "TapeDeck");
-        app->setAttribute("version", JUCE_APPLICATION_VERSION_STRING);
+        app->setAttribute("version", TAPEDECK_VERSION_STRING);
 
         auto* transport = project.createNewChildElement("Transport");
         auto* tempoXml = transport->createNewChildElement("Tempo");
