@@ -59,7 +59,7 @@ public:
 
         sync();
         startTimerHz(10);
-        setSize(364, 206);
+        setSize(Pixel::touchUi ? 492 : 364, Pixel::touchUi ? 286 : 206);
     }
 
     std::function<void()> onClose;
@@ -75,7 +75,7 @@ public:
         g.setColour(Theme::selectedBorder);
         g.drawRect(frame.reduced(Pixel::line), Pixel::line);
 
-        auto band = frame.reduced(Pixel::line * 2).removeFromTop(26);
+        auto band = frame.reduced(Pixel::line * 2).removeFromTop(Pixel::touchUi ? 46 : 26);
         g.setColour(Theme::wood);
         g.fillRect(band);
         g.setColour(Theme::ink);
@@ -87,10 +87,10 @@ public:
         // Section headers + a divider between EQ and DYN / SPACE.
         g.setFont(Pixel::displayFont(8.0f));
         g.setColour(Theme::inkHeading);
-        g.drawText("EQ", 16, 40, 40, 10, juce::Justification::centredLeft, false);
-        g.drawText("DYN / SPACE", dividerX + 14, 40, 140, 10, juce::Justification::centredLeft, false);
+        g.drawText("EQ", 16, Pixel::touchUi ? 80 : 40, 40, 10, juce::Justification::centredLeft, false);
+        g.drawText("DYN / SPACE", dividerX + 14, Pixel::touchUi ? 62 : 40, 140, 10, juce::Justification::centredLeft, false);
         g.setColour(Theme::borderCard);
-        g.fillRect(dividerX, 40, Pixel::line, 132);
+        g.fillRect(dividerX, Pixel::touchUi ? 58 : 40, Pixel::line, Pixel::touchUi ? 210 : 132);
 
         // EQ: value above each bar, band name + frequency below.
         for (auto* s : {&low, &mid, &high})
@@ -112,16 +112,25 @@ public:
 
         g.setColour(Theme::inkMuted);
         g.setFont(Pixel::uiFont(9.0f, false));
-        g.drawText("Reverb room size: File > Settings", dividerX + 14, getHeight() - 34, 190, 14,
+        g.drawText(Pixel::touchUi ? "Reverb room size: Settings" : "Reverb room size: File > Settings", dividerX + 14, getHeight() - 34, 190, 14,
                    juce::Justification::centredLeft, true);
     }
 
     void resized() override
     {
         if (Pixel::touchUi)
-            closeButton.setBounds(getWidth() - 4 - 50, 5, 46, 24); // finger-sized on phones
-        else
-            closeButton.setBounds(getWidth() - 4 - 30, 7, 24, 20);
+        {
+            closeButton.setBounds(getWidth() - 82, 5, 72, 46);
+            lowCutButton.setBounds(110, 56, 122, 68);
+            low.setBounds(12, 144, 68, 92);
+            mid.setBounds(88, 144, 68, 92);
+            high.setBounds(164, 144, 68, 92);
+            comp.setBounds(262, 76, 210, 68);
+            reverb.setBounds(262, 146, 210, 68);
+            resetButton.setBounds(262, 218, 120, 32);
+            return;
+        }
+        closeButton.setBounds(getWidth() - 4 - 30, 7, 24, 20);
         lowCutButton.setBounds(dividerX - 14 - 66, 36, 66, 18);
 
         // EQ: three 22-wide vertical bars, 84 tall (+-15 dB).
@@ -137,7 +146,7 @@ public:
     }
 
 private:
-    static constexpr int dividerX = 162;
+    static constexpr int dividerX = Pixel::touchUi ? 248 : 162;
 
     void setupEq(juce::Slider& s, const juce::String& caption, const juce::String& sub, std::function<void(double)> apply)
     {

@@ -61,6 +61,10 @@ MixerChannelComponent::MixerChannelComponent(MixerChannel& channelToControl, juc
     panKnob.onValueChange = [this] { channel.setPan((float) panKnob.getValue()); };
     addAndMakeVisible(panKnob);
 
+    if (Pixel::touchUi)
+        for (auto* slider : {&lowKnob, &midKnob, &highKnob, &compKnob, &reverbKnob, &panKnob, &gainSlider})
+            slider->setViewportIgnoreDragFlag(true);
+
     syncFromChannel();
     gainValueLabel.setText(juce::String(gainSlider.getValue(), 1), juce::dontSendNotification);
     startTimerHz(10);
@@ -135,6 +139,19 @@ void MixerChannelComponent::paint(juce::Graphics& g)
 
 void MixerChannelComponent::resized()
 {
+    if (Pixel::touchUi)
+    {
+        lowKnob.setBounds(6, 44, 68, 142);
+        midKnob.setBounds(78, 44, 68, 142);
+        highKnob.setBounds(150, 44, 68, 142);
+        compKnob.setBounds(224, 22, 110, 68);
+        reverbKnob.setBounds(224, 90, 110, 68);
+        panKnob.setBounds(224, 158, 110, 68);
+        gainSlider.setBounds(340, 30, 68, 160);
+        meterBounds = {412, 30, 10, 160};
+        gainValueLabel.setBounds(340, 194, 68, 24);
+        return;
+    }
     // Left column (74 wide): EQ bars, then COMP / REV / PAN bars. Right: gain fader + meter.
     const int col1 = 6, colW = 74;
     const int eqTop = 42, eqH = 56;

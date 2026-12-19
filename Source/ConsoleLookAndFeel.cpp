@@ -182,7 +182,8 @@ void ConsoleLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w
             return;
         }
 
-        const auto bounds = slider.getLocalBounds();
+        const auto bounds = slider.getLocalBounds().withSizeKeepingCentre(slider.getWidth(),
+            Pixel::touchUi ? juce::jmin(slider.getHeight(), 28 * k) : slider.getHeight());
         g.setColour(captionColour);
         g.setFont(Pixel::uiFont(k == 2 ? 13.0f : 8.0f));
         g.drawText(slider.getProperties().getWithDefault("caption", "").toString(), bounds.getX(), bounds.getY(), 44 * k * 2, 10 * k,

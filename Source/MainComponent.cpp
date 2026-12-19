@@ -266,6 +266,8 @@ MainComponent::MainComponent()
     // Mixer drawer (hidden until opened)
     mixerViewport.setViewedComponent(&mixerHolder, false);
     mixerViewport.setScrollBarsShown(false, true);
+    if (Pixel::touchUi)
+        mixerViewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::nonHover);
     mixerDrawer.addAndMakeVisible(mixerViewport);
     mixerDrawer.addAndMakeVisible(masterMixerComponent);
     addChildComponent(mixerDrawer);
@@ -800,11 +802,11 @@ void MainComponent::resized()
     const auto trackArea = area;
     if (Pixel::touchUi)
     {
-        // Phones: 3 tall rows fill the track area and the rest scroll (finger-sized controls
+        // Phones: tall rows aim to fill the track area and the rest scroll (finger-sized controls
         // beat seeing every track). Tablets with room keep at least the desktop height.
         const int lanes = area.getHeight() - TimelineComponent::rulerHeight - 16; // 16: horizontal scrollbar
         const int visibleRows = juce::jmax(3, lanes / 140);
-        TimelineComponent::rowHeight = juce::jmax(96, lanes / visibleRows);
+        TimelineComponent::rowHeight = juce::jmax(164, lanes / visibleRows);
     }
     auto headerArea = area.removeFromLeft(headerWidth);
     // The timeline's horizontal scrollbar takes the bottom strip: both columns show exactly the
@@ -840,17 +842,18 @@ void MainComponent::resized()
     const int drawerH = juce::jmin(mixerDrawerHeight, trackArea.getHeight());
     mixerDrawer.setBounds(trackArea.getX(), trackArea.getBottom() - drawerH, trackArea.getWidth(), drawerH);
     auto drawerInner = mixerDrawer.getLocalBounds().withTrimmedTop(Pixel::line).reduced(10, 8);
-    masterMixerComponent.setBounds(drawerInner.removeFromRight(MixerChannelComponent::masterWidth)
+    const int stripW = Pixel::touchUi ? 430 : MixerChannelComponent::preferredWidth;
+    masterMixerComponent.setBounds(drawerInner.removeFromRight(Pixel::touchUi ? stripW : MixerChannelComponent::masterWidth)
                                        .withHeight(MixerChannelComponent::preferredHeight));
     drawerInner.removeFromRight(10);
     mixerViewport.setBounds(drawerInner);
 
     const int gap = 8;
-    mixerHolder.setSize(juce::jmax(drawerInner.getWidth(), mixerComponents.size() * (MixerChannelComponent::preferredWidth + gap)),
+    mixerHolder.setSize(juce::jmax(drawerInner.getWidth(), mixerComponents.size() * (stripW + gap)),
                         MixerChannelComponent::preferredHeight);
     for (int i = 0; i < mixerComponents.size(); ++i)
-        mixerComponents.getUnchecked(i)->setBounds(i * (MixerChannelComponent::preferredWidth + gap), 0,
-                                                   MixerChannelComponent::preferredWidth, MixerChannelComponent::preferredHeight);
+        mixerComponents.getUnchecked(i)->setBounds(i * (stripW + gap), 0,
+                                                   stripW, MixerChannelComponent::preferredHeight);
 }
 
 void MainComponent::pinStrips(int viewY)

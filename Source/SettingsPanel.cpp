@@ -8,6 +8,8 @@ SettingsPanel::SettingsPanel(AudioEngine& engineToUse)
     : engine(engineToUse), deviceSelector(engine.getDeviceManager(), 0, 32, 0, 2, false, false, false, false) // interfaces: all inputs (a Vocaster's mic is channel 5)
 {
     addAndMakeVisible(deviceSelector);
+    if (Pixel::touchUi)
+        deviceSelector.setItemHeight(68);
 
     ticksLabel.setColour(juce::Label::textColourId, Theme::textOnWood);
     addAndMakeVisible(ticksLabel);
@@ -34,6 +36,7 @@ SettingsPanel::SettingsPanel(AudioEngine& engineToUse)
         label.setColour(juce::Label::textColourId, Theme::textOnWood);
         addAndMakeVisible(label);
 
+        slider.setViewportIgnoreDragFlag(Pixel::touchUi);
         slider.setSliderStyle(juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 50, 20);
         slider.setRange(0.0, 1.0, 0.01);
@@ -84,7 +87,7 @@ SettingsPanel::SettingsPanel(AudioEngine& engineToUse)
     engine.getDeviceManager().addChangeListener(this);
     refreshLatencyInfo();
 
-    setSize(500, 654 + (hasAsioLogo ? 56 : 0));
+    setSize(500, (Pixel::touchUi ? 1160 : 654) + (hasAsioLogo ? 56 : 0));
 }
 
 SettingsPanel::~SettingsPanel()
@@ -101,6 +104,24 @@ void SettingsPanel::refreshLatencyInfo()
     const bool asio = hasAsioLogo && engine.getDeviceManager().getCurrentAudioDeviceType() == "ASIO";
     asioLogo.setVisible(asio);
     asioNotice.setVisible(asio);
+}
+
+// JUCE caps the selector's channel list rows at 22 even with a larger item
+// height. Its tick hit area is a square with sides equal to the row height.
+void SettingsPanel::sizeChannelRows(juce::Component& parent)
+{
+    for (auto* child : parent.getChildren())
+    {
+        if (auto* list = dynamic_cast<juce::ListBox*>(child))
+        {
+            list->setRowHeight(68);
+            // Use the selector's 17-unit gaps above and below short lists.
+            if (list->getHeight() < 72 && list->getHeight() >= 44)
+                list->setBounds(list->getBounds().withSizeKeepingCentre(list->getWidth(), 72));
+        }
+        else
+            sizeChannelRows(*child);
+    }
 }
 
 void SettingsPanel::resized()
@@ -121,7 +142,7 @@ void SettingsPanel::resized()
     offsetEditor.setBounds(offsetRow.removeFromLeft(70));
     area.removeFromBottom(8);
 
-    auto clickRow = area.removeFromBottom(26);
+    auto clickRow = area.removeFromBottom(Pixel::touchUi ? 68 : 26);
     clickLabel.setBounds(clickRow.removeFromLeft(110));
     clickSlider.setBounds(clickRow);
     area.removeFromBottom(8);
@@ -132,13 +153,13 @@ void SettingsPanel::resized()
 
     area.removeFromBottom(10);
 
-    auto dampingRow = area.removeFromBottom(26);
+    auto dampingRow = area.removeFromBottom(Pixel::touchUi ? 68 : 26);
     dampingLabel.setBounds(dampingRow.removeFromLeft(80));
     dampingSlider.setBounds(dampingRow);
 
     area.removeFromBottom(6);
 
-    auto roomSizeRow = area.removeFromBottom(26);
+    auto roomSizeRow = area.removeFromBottom(Pixel::touchUi ? 68 : 26);
     roomSizeLabel.setBounds(roomSizeRow.removeFromLeft(80));
     roomSizeSlider.setBounds(roomSizeRow);
 
@@ -147,4 +168,6 @@ void SettingsPanel::resized()
 
     area.removeFromBottom(10);
     deviceSelector.setBounds(area);
+    if (Pixel::touchUi)
+        sizeChannelRows(deviceSelector);
 }

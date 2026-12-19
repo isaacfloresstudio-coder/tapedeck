@@ -14,7 +14,8 @@ public:
     void resized() override;
 
 private:
-    void changeListenerCallback(juce::ChangeBroadcaster*) override { refreshLatencyInfo(); }
+    static void sizeChannelRows(juce::Component&);
+    void changeListenerCallback(juce::ChangeBroadcaster*) override { refreshLatencyInfo(); resized(); }
     AudioEngine& engine;
     juce::AudioDeviceSelectorComponent deviceSelector;
     juce::Label ticksLabel{"", "Ticks per beat"};
