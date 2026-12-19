@@ -116,10 +116,10 @@ void TrackComponent::resized()
         muteButton.setBounds(x, by, unit, buttonH);      x += unit + gap;
         soloButton.setBounds(x, by, unit, buttonH);      x += unit + gap;
         fxButton.setBounds(x, by, meterX - 6 - x, buttonH);
-        const int vy = by + buttonH + juce::jmax(8, (h - (by + buttonH) - 26) / 2);
-        volLabelBounds = {8, vy, 30, 20};
-        volSlider.setBounds(40, vy, meterX - 6 - 40 - 58, 20);
-        volValueBounds = {volSlider.getRight() + 6, vy + 3, 56, 14};
+        const int vy = h - 74;
+        volLabelBounds = {8, vy + 24, 30, 20};
+        volSlider.setBounds(40, vy, meterX - 6 - 40 - 58, 68);
+        volValueBounds = {volSlider.getRight() + 6, vy + 27, 56, 14};
         panKnob.setVisible(false);
         panLabelBounds = {};
         meterBounds = {meterX, 6, 12, h - 14};

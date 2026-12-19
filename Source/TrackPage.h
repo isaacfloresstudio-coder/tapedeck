@@ -219,17 +219,18 @@ public:
         area.removeFromTop(10);
 
         // Volume (on wood) + meter, just above the transport.
-        auto volArea = area.removeFromBottom(76);
-        volume.setBounds(volArea.removeFromTop(56).reduced(16, 0));
+        const int touchH = getHeight() >= 990 ? 68 : 56;
+        auto volArea = area.removeFromBottom(touchH + 20);
+        volume.setBounds(volArea.removeFromTop(touchH).reduced(16, 0));
         meterBounds = volArea.removeFromTop(12).reduced(20, 0);
         area.removeFromBottom(10);
 
-        fxCard = area.removeFromBottom(3 * 62 + 24 + 52);
+        fxCard = area.removeFromBottom(3 * (touchH + 6) + 24 + 52);
         {
             auto f = fxCard.reduced(18, 14);
-            comp.setBounds(f.removeFromTop(56)); f.removeFromTop(6);
-            reverb.setBounds(f.removeFromTop(56)); f.removeFromTop(6);
-            pan.setBounds(f.removeFromTop(56)); f.removeFromTop(8);
+            comp.setBounds(f.removeFromTop(touchH)); f.removeFromTop(6);
+            reverb.setBounds(f.removeFromTop(touchH)); f.removeFromTop(6);
+            pan.setBounds(f.removeFromTop(touchH)); f.removeFromTop(8);
             resetButton.setBounds(f.removeFromTop(40).removeFromRight(130));
         }
         area.removeFromBottom(10);
@@ -237,10 +238,10 @@ public:
         eqCard = area;
         {
             auto e = eqCard.reduced(14, 12);
-            lowCutButton.setBounds(e.removeFromTop(34).removeFromRight(120));
+            lowCutButton.setBounds(e.removeFromTop(touchH).removeFromRight(120));
             e.removeFromTop(40);  // values above the bars
             e.removeFromBottom(50); // band names below
-            const int barW = 40, span = e.getWidth() / 3;
+            const int span = e.getWidth() / 3, barW = juce::jmin(68, span);
             for (int i = 0; i < 3; ++i)
             {
                 auto* s = i == 0 ? &low : i == 1 ? &mid : &high;
