@@ -1681,6 +1681,29 @@ void MainComponent::recordClicked()
     if (engine.isRecording())
         return;
 
+    // Nothing armed: REC would run the clock and record nothing. On a phone the deck shows one
+    // track at a time, so arm that one; on desktop say which button to press.
+    bool anyArmed = false;
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+        if (auto* t = engine.getTrack(i); t != nullptr && t->isArmed())
+            anyArmed = true;
+    if (! anyArmed)
+    {
+        if (Pixel::touchUi && engine.getNumTracks() > 0)
+        {
+            const int index = juce::jlimit(0, engine.getNumTracks() - 1, pageTrackIndex);
+            engine.getTrack(index)->setArmed(true);
+            rebuildTrackList();
+            updateTrackPage(true);
+            setStatus("Armed " + engine.getTrack(index)->getName().toUpperCase() + " for this take");
+        }
+        else
+        {
+            setStatus("Arm a track first: press ARM on the track you want to record");
+            return;
+        }
+    }
+
     pushUndoSnapshot();
     engine.takeChannelPeaksReport(); // reset: the report after Stop covers just this recording
     engine.startRecording(recordingsFolder, countInCombo.getSelectedId() - 1);
@@ -2235,9 +2258,12 @@ bool MainComponent::handleBackButton()
         setMixerOpen(false);
         return true;
     }
-    // Never drop out of the app mid-take, and ask for a second Back within 2 s to leave.
+    // Mid-take, Back stops the recording (the take is kept) - it never drops out of the app.
     if (engine.isRecording())
+    {
+        stopClicked();
         return true;
+    }
     // From the deck, Back goes to the library (the start screen).
     if (library == nullptr || !library->isVisible())
     {
