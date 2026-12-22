@@ -72,6 +72,13 @@ MainComponent::MainComponent()
     };
     addAndMakeVisible(projectNameLabel);
 
+    if (!Pixel::touchUi)
+    {
+        logoButton.setTooltip("Library (Ctrl+L)");
+        logoButton.onClick = [this] { showLibrary(); };
+        addAndMakeVisible(logoButton);
+    }
+
     // Transport
     rtzButton.setTooltip("Marker to bar 1 (Enter / Home)");
     rtzButton.onClick = [this] { returnToStartClicked(); };
@@ -191,7 +198,7 @@ MainComponent::MainComponent()
     restMinusButton.setTooltip("Fewer rest bars between takes");
     restPlusButton.setTooltip("More rest bars between takes");
     for (auto* b : {&recMinusButton, &recPlusButton, &restMinusButton, &restPlusButton})
-        addAndMakeVisible(*b);
+        addChildComponent(*b); // shown only while TAKES is on (refreshRecordingOptions)
     refreshRecordingOptions();
 
     exportButton.setTooltip("Render a WAV mixdown (Ctrl+E)");
@@ -463,8 +470,10 @@ void MainComponent::paint(juce::Graphics& g)
     Pixel::frame(g, drawerBarBounds.withTrimmedTop(-Pixel::line), Theme::wood);
 
     // Take-mode steppers: "REC BARS [-] 2 [+]  REST [-] 1 [+]" - the value boxes are little LCDs.
+    // Only while TAKES is on; otherwise the bar stays quiet.
+    if (engine.isTakeModeEnabled())
     {
-        const bool on = engine.isTakeModeEnabled();
+        const bool on = true;
         g.setFont(Pixel::uiFont(9.0f));
         g.setColour(on ? Theme::goldPale : Theme::goldPale.withAlpha(0.5f));
         g.drawText("REC BARS", recLabelBounds, juce::Justification::centredRight, false);
@@ -499,25 +508,9 @@ void MainComponent::paintDeck(juce::Graphics& g)
     g.setColour(Theme::ink);
     g.fillRect(deckBounds.getX(), deckBounds.getBottom() - Pixel::line, deckBounds.getWidth(), Pixel::line);
 
-    // Cassette logo (same 32x20 drawing as the mockup / app icon, at 2x) + wordmark.
-    // Touch: MENU / UNDO / REDO buttons sit there instead.
-    if (!Pixel::touchUi)
-    {
-        const int s2 = 2, lx = logoBounds.getX(), ly = logoBounds.getY();
-        auto px = [&](int x, int y, int w, int h, juce::Colour c) { g.setColour(c); g.fillRect(lx + x * s2, ly + y * s2, w * s2, h * s2); };
-        px(0, 0, 32, 20, Theme::ink);
-        px(1, 1, 30, 18, Theme::gold);
-        px(1, 1, 30, 2, Theme::goldLight);
-        px(4, 5, 24, 8, Theme::ink);
-        px(5, 6, 22, 6, Theme::hud);
-        px(7, 7, 4, 4, Theme::paperLight);  px(8, 8, 2, 2, Theme::ink);
-        px(21, 7, 4, 4, Theme::paperLight); px(22, 8, 2, 2, Theme::ink);
-        px(12, 8, 8, 2, Theme::inkMuted);
-        px(8, 15, 16, 4, Theme::wood);
-        px(9, 16, 2, 2, Theme::ink);        px(21, 16, 2, 2, Theme::ink);
-    }
-
-    if (!Pixel::touchUi)
+    // Cassette logo: logoButton (a child, clickable: the library). The wordmark beside it is
+    // dropped on narrow windows. Touch: MENU / UNDO / REDO buttons sit there instead.
+    if (!Pixel::touchUi && showWordmark)
     {
         g.setColour(Theme::ink);
         g.setFont(Pixel::displayFont(16.0f));
@@ -718,7 +711,12 @@ void MainComponent::resized()
     // Deck
     deckBounds = area.removeFromTop(deckHeight);
     const int dx = deckBounds.getX(), dy = deckBounds.getY();
-    logoBounds = {dx + 16, dy + 16, 64, 40};
+    logoBounds = {dx + 16, dy + 16, 64, 44};
+    // Below 1200 px the wordmark goes (the transport moves left) so the LCD never runs under
+    // TEMPO / TIME (it needs 196 px; with the wordmark that only fits from ~1172 px up).
+    showWordmark = !Pixel::touchUi && deckBounds.getWidth() >= 1200;
+    if (!Pixel::touchUi)
+        logoButton.setBounds(logoBounds);
 
     if (Pixel::touchUi)
     {
@@ -738,7 +736,7 @@ void MainComponent::resized()
 
     {
         const bool narrow = Pixel::touchUi && deckBounds.getWidth() < 1200;
-        int tx = Pixel::touchUi ? redoButton.getRight() + 10 : dx + 232;
+        int tx = Pixel::touchUi ? redoButton.getRight() + 10 : showWordmark ? dx + 232 : logoBounds.getRight() + 16;
         const int gap = narrow ? 4 : 6;
         rtzButton.setBounds(tx, dy + 24, narrow ? 46 : 52, 50);    tx = rtzButton.getRight() + gap;
         playButton.setBounds(tx, dy + 24, narrow ? 54 : 60, 50);   tx = playButton.getRight() + gap;
@@ -1503,6 +1501,8 @@ void MainComponent::refreshRecordingOptions()
 
     const bool idle = !engine.isRecording();
     takesButton.setEnabled(idle);
+    for (auto* b : {&recMinusButton, &recPlusButton, &restMinusButton, &restPlusButton})
+        b->setVisible(takesOn);
     recMinusButton.setEnabled(idle && engine.getTakeRecBars() > 1);
     recPlusButton.setEnabled(idle && engine.getTakeRecBars() < 64);
     restMinusButton.setEnabled(idle && engine.getTakeRestBars() > 0);

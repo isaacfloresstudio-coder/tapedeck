@@ -148,6 +148,31 @@ private:
     PixelIconButton stopButton{"Stop", {"######", "######", "######", "######", "######", "######"}, Theme::textOnWood};
     PixelIconButton recordButton{"Record", {"  kkkk  ", " k####k ", "k#ww###k", "k#ww###k", "k######k", "k######k", " k####k ", "  kkkk  "}, Theme::recHot};
 
+    // The cassette logo (desktop): click it for the library. Below 1200 px wide the TAPE DECK
+    // wordmark beside it is dropped so the LCD keeps its room.
+    struct LogoButton : public juce::Button
+    {
+        LogoButton() : juce::Button("Library") { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
+        void paintButton(juce::Graphics& g, bool over, bool down) override
+        {
+            // Same 32x20 drawing as the mockup / app icon, at 2x; lit when hovered, pressed in when down.
+            const int s2 = 2, ly = down ? 2 : 0;
+            auto px = [&](int x, int y, int w, int h, juce::Colour c) { g.setColour(c); g.fillRect(x * s2, ly + y * s2, w * s2, h * s2); };
+            px(0, 0, 32, 20, Theme::ink);
+            px(1, 1, 30, 18, over ? Theme::goldLight : Theme::gold);
+            px(1, 1, 30, 2, Theme::goldLight);
+            px(4, 5, 24, 8, Theme::ink);
+            px(5, 6, 22, 6, Theme::hud);
+            px(7, 7, 4, 4, Theme::paperLight);  px(8, 8, 2, 2, Theme::ink);
+            px(21, 7, 4, 4, Theme::paperLight); px(22, 8, 2, 2, Theme::ink);
+            px(12, 8, 8, 2, Theme::inkMuted);
+            px(8, 15, 16, 4, Theme::wood);
+            px(9, 16, 2, 2, Theme::ink);        px(21, 16, 2, 2, Theme::ink);
+        }
+    };
+    LogoButton logoButton;
+    bool showWordmark = true;
+
     juce::Label tempoLabel{"", "TEMPO"};
     juce::TextEditor tempoEditor;
     juce::TextButton tapTempoButton{"Tap"};
