@@ -309,6 +309,7 @@ namespace Library
         Book book;                // from the pack (folder unset)
         juce::File existingFolder; // same book id already on the shelf
         int newerHere = 0;        // songs whose copy on the shelf is newer than the pack's
+        juce::StringArray newerSongIds, newerSongTitles; // which ones (for the per-song choice)
     };
 
     inline PackInfo inspect(const juce::File& packFile, const juce::File& root)
@@ -341,23 +342,64 @@ namespace Library
                         if (b.songs[(size_t) i].id == s.id && b.songHasContent(i))
                             if (const auto* e = zip.getEntry(s.folder + "/song.dawproj"))
                                 if (b.songProject(i).getLastModificationTime() > e->fileTime + juce::RelativeTime::seconds(2))
+                                {
                                     ++info.newerHere;
+                                    info.newerSongIds.add(s.id);
+                                    info.newerSongTitles.add(b.songs[(size_t) i].title);
+                                }
                 break;
             }
         return info;
     }
 
-    /** Zips a book folder as a backup into <root>/.backups. */
+    /** Backups kept per book in <root>/.backups (older ones are removed when a new one is made). */
+    constexpr int backupsKeptPerBook = 5;
+
+    /** Removes all but the newest `keep` backups of one book ("<Title> YYYY-MM-DD HHMMSS.tdbook").
+        Returns how many were removed. */
+    inline int pruneBackups(const juce::File& backupDir, const juce::String& bookTitle, int keep = backupsKeptPerBook)
+    {
+        const auto prefix = juce::File::createLegalFileName(bookTitle) + " ";
+        juce::Array<juce::File> mine;
+        for (const auto& f : backupDir.findChildFiles(juce::File::findFiles, false, "*.tdbook"))
+        {
+            const auto name = f.getFileNameWithoutExtension();
+            // The date stamp has a fixed shape: only this book's files, not "<Title> 2 ...".
+            if (name.startsWith(prefix) && name.length() == prefix.length() + 17
+                && name.substring(prefix.length()).containsOnly("0123456789- "))
+                mine.add(f);
+        }
+        std::sort(mine.begin(), mine.end(), [](const juce::File& a, const juce::File& c) { return a.getFileName() > c.getFileName(); }); // newest first
+        int removed = 0;
+        for (int i = keep; i < mine.size(); ++i)
+            if (mine[i].deleteFile())
+                ++removed;
+        return removed;
+    }
+
+    /** Zips a book folder as a backup into <root>/.backups (keeps the last 5 per book). */
     inline juce::File backup(const Book& b, const juce::File& root)
     {
         auto dir = root.getChildFile(".backups");
         dir.createDirectory();
-        auto file = dir.getChildFile(juce::File::createLegalFileName(b.title) + " " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H%M%S") + ".tdbook");
-        return pack(b, file).isEmpty() ? file : juce::File();
+        auto when = juce::Time::getCurrentTime();
+        auto file = dir.getChildFile(juce::File::createLegalFileName(b.title) + " " + when.formatted("%Y-%m-%d %H%M%S") + ".tdbook");
+        while (file.exists()) // two backups in the same second: don't overwrite the first (same name shape)
+        {
+            when += juce::RelativeTime::seconds(1);
+            file = dir.getChildFile(juce::File::createLegalFileName(b.title) + " " + when.formatted("%Y-%m-%d %H%M%S") + ".tdbook");
+        }
+        if (pack(b, file).isNotEmpty())
+            return {};
+        pruneBackups(dir, b.title);
+        return file;
     }
 
-    /** Puts a pack on the shelf: a new book, or an update of the same book. Error message or {}. */
-    inline juce::String importPack(const juce::File& packFile, const juce::File& root, juce::File* bookFolderOut = nullptr)
+    /** Puts a pack on the shelf: a new book, or an update of the same book. Error message or {}.
+        keepSongIds: songs already on the shelf that stay as they are (the user chose "keep mine"
+        for them, e.g. because the copy here is newer); the pack's copy of those is skipped. */
+    inline juce::String importPack(const juce::File& packFile, const juce::File& root, juce::File* bookFolderOut = nullptr,
+                                   const juce::StringArray& keepSongIds = {})
     {
         auto info = inspect(packFile, root);
         if (!info.valid)
@@ -404,6 +446,8 @@ namespace Library
             {
                 const auto& s = incoming.songs[(size_t) i];
                 auto match = std::find_if(existing.songs.begin(), existing.songs.end(), [&](const Song& e) { return e.id == s.id; });
+                if (match != existing.songs.end() && keepSongIds.contains(s.id))
+                    continue; // keep the copy here
                 Song placed = s;
                 if (match == existing.songs.end())
                 {
@@ -522,6 +566,33 @@ namespace Library
             return "FAIL no backup";
         if (loadAll(pc).size() != 1)
             return "FAIL duplicate book";
+
+        // Keep mine: a song chosen to stay is not replaced by the pack's copy.
+        onPc.songProject(0).replaceWithText("{\"version\":2,\"sources\":[],\"mine\":1}");
+        Book pcBook;
+        loadBook(placed, pcBook);
+        if (auto e = importPack(packFile, pc, nullptr, {pcBook.songs[0].id}); e.isNotEmpty())
+            return "FAIL keep-mine import: " + e;
+        if (!onPc.songProject(0).loadFileAsString().contains("\"mine\""))
+            return "FAIL keep-mine replaced the song";
+
+        // Backups: only the newest 5 per book are kept; another book's are left alone.
+        {
+            const auto backups = pc.getChildFile(".backups");
+            for (int i = 0; i < 8; ++i)
+                backups.getChildFile("Desert EP 2020-01-0" + juce::String(i + 1) + " 120000.tdbook").replaceWithText("x");
+            backups.getChildFile("Desert EP 2 2020-01-01 120000.tdbook").replaceWithText("x");
+            backup(pcBook, pc);
+            int mine = 0;
+            for (const auto& f : backups.findChildFiles(juce::File::findFiles, false, "Desert EP 20*.tdbook"))
+                mine += f.getFileName().startsWith("Desert EP 2") && !f.getFileName().startsWith("Desert EP 2 ") ? 1 : 0;
+            if (mine != backupsKeptPerBook)
+                return "FAIL backups kept " + juce::String(mine);
+            if (!backups.getChildFile("Desert EP 2 2020-01-01 120000.tdbook").existsAsFile())
+                return "FAIL pruned another book's backup";
+            if (backups.getChildFile("Desert EP 2020-01-01 120000.tdbook").existsAsFile())
+                return "FAIL oldest backup not pruned";
+        }
 
         // Junk is refused.
         dir.getChildFile("junk.tdbook").replaceWithText("hello");

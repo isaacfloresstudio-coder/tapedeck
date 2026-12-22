@@ -1102,6 +1102,53 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
                 sp->showLibrary();
                 if (sp->library != nullptr) sp->library->testEditBook(t);
             });
+        // SEND / IMPORT tests: --ui-exports-root=<dir> (SEND writes there, no Explorer / share sheet),
+        // --ui-send=<book title>[:<song n>], --ui-import-pack=<file>[|ask|keepnewer|takeall],
+        // --ui-modal-snapshot=<png> (renders the open dialog after ~2 s, then quits).
+        if (arg.startsWith("--ui-exports-root="))
+            exportsFolderOverride = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+        if (arg.startsWith("--ui-send="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            const auto title = v.containsChar(':') ? v.upToLastOccurrenceOf(":", false, false) : v;
+            const int song = v.containsChar(':') ? v.fromLastOccurrenceOf(":", false, false).getIntValue() - 1 : -1;
+            juce::Timer::callAfterDelay(300, [sp = juce::Component::SafePointer<MainComponent>(this), title, song]
+            {
+                if (sp == nullptr) return;
+                for (const auto& b : Library::loadAll(sp->libraryRoot))
+                    if (b.title == title)
+                        sp->sendBook(b, song);
+                std::cout << "STATUS " << sp->statusText << std::endl;
+            });
+        }
+        if (arg.startsWith("--ui-import-pack="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            const juce::File pack(v.upToFirstOccurrenceOf("|", false, false));
+            const auto mode = v.fromFirstOccurrenceOf("|", false, false);
+            const int policy = mode == "keepnewer" ? 1 : mode == "takeall" ? 2 : 0;
+            juce::Timer::callAfterDelay(400, [sp = juce::Component::SafePointer<MainComponent>(this), pack, policy]
+            {
+                if (sp != nullptr) sp->importPackFileWith(pack, policy);
+            });
+        }
+        if (arg.startsWith("--ui-modal-snapshot="))
+        {
+            const juce::File png(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            juce::Timer::callAfterDelay(2000, [png]
+            {
+                if (auto* modal = juce::Component::getCurrentlyModalComponent())
+                {
+                    const auto image = modal->createComponentSnapshot(modal->getLocalBounds(), true, 1.0f);
+                    png.deleteFile();
+                    if (auto out = png.createOutputStream())
+                        juce::PNGImageFormat().writeImageToStream(image, *out);
+                }
+                else
+                    png.withFileExtension("txt").replaceWithText("NO MODAL");
+                juce::JUCEApplication::quit();
+            });
+        }
         // --ui-menu-dump=<txt>: the File menu's items (menu-word checks).
         if (arg.startsWith("--ui-menu-dump="))
         {
@@ -3490,16 +3537,35 @@ void MainComponent::openLooseProject(const juce::File& file)
     hideLibrary(); // (updates the title)
 }
 
+juce::File MainComponent::exportsFolder() const
+{
+    return exportsFolderOverride != juce::File() ? exportsFolderOverride
+                                                 : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Exports");
+}
+
+juce::File MainComponent::importStartFolder()
+{
+   #if JUCE_ANDROID
+    const juce::File downloads("/storage/emulated/0/Download");
+   #else
+    const auto downloads = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
+   #endif
+    return downloads.isDirectory() ? downloads : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+}
+
 void MainComponent::sendBook(const Library::Book& book, int songIndex)
 {
     if (currentSongFile != juce::File() && currentSongFile.isAChildOf(book.folder) && sessionIsDirty())
         saveCurrentSong();
 
-    const auto exports = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Exports");
+    const auto exports = exportsFolder();
     auto name = book.title;
     if (songIndex >= 0 && songIndex < (int) book.songs.size())
         name += " - " + book.songs[(size_t) songIndex].title;
     const auto dest = exports.getChildFile(juce::File::createLegalFileName(name) + ".tdbook");
+    // A second SEND of the same book replaces the first file - say so, so nothing is a surprise.
+    const bool replacing = dest.existsAsFile();
+    const auto replacedWhen = replacing ? dest.getLastModificationTime().formatted("%d %b %H:%M") : juce::String();
     setStatus("Packing " + name + "...");
 
     // Reload from disk so the pack has the latest titles.
@@ -3513,22 +3579,33 @@ void MainComponent::sendBook(const Library::Book& book, int songIndex)
         return;
     }
     const auto mb = dest.getSize() / (1024.0 * 1024.0);
-    setStatus("Packed " + dest.getFileName() + " (" + juce::String(mb, 1) + " MB)");
+    setStatus((replacing ? "Replaced " + dest.getFileName() + " (the one from " + replacedWhen + ")" : "Packed " + dest.getFileName())
+              + " - " + juce::String(mb, 1) + " MB");
+    if (uiTestMode && exportsFolderOverride != juce::File())
+    {
+        std::cout << "SEND_OK " << dest.getFullPathName() << " replaced=" << (int) replacing << std::endl;
+        return; // tests: no share sheet / Explorer window
+    }
    #if JUCE_ANDROID || JUCE_IOS
     shareBox = juce::ContentSharer::shareFilesScoped({juce::URL(dest)}, [](bool, const juce::String&) {}, this);
    #else
     dest.revealToUser();
     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "Ready to send",
-        dest.getFileName() + " (" + juce::String(mb, 1) + " MB) is in Documents\\TapeDeck Exports.\n\n"
+        dest.getFileName() + " (" + juce::String(mb, 1) + " MB) is in " + exports.getFullPathName() + ".\n"
+        + (replacing ? "It replaced the copy you sent on " + replacedWhen + ".\n" : juce::String()) + "\n"
         "Copy it to your phone (USB, Quick Share, Drive...) and open it with IMPORT in TapeDeck's library.");
    #endif
 }
 
 void MainComponent::importPackClicked()
 {
-    chooser = std::make_unique<juce::FileChooser>("Import a TapeDeck book",
-                                                  juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-                                                  Pixel::touchUi ? "*" : "*.tdbook");
+   #if JUCE_ANDROID
+    // Android's picker filters by MIME type: .tdbook files arrive as octet-stream (or zip), so this
+    // hides photos and audio without hiding the book.
+    juce::FileChooser::registerCustomMimeTypeForFileExtension("application/octet-stream", "tdbook");
+    juce::FileChooser::registerCustomMimeTypeForFileExtension("application/zip", "tdbook");
+   #endif
+    chooser = std::make_unique<juce::FileChooser>("Import a TapeDeck book", importStartFolder(), "*.tdbook");
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                          [sp = juce::Component::SafePointer<MainComponent>(this)](const juce::FileChooser& fc)
     {
@@ -3564,6 +3641,47 @@ void MainComponent::importPackClicked()
 
 void MainComponent::importPackFile(const juce::File& packFile)
 {
+    importPackFileWith(packFile, 0);
+}
+
+namespace
+{
+    /** In the "Update <book>?" prompt: one KEEP MINE tick per song that's newer on this shelf. */
+    struct KeepChoices : public juce::Component
+    {
+        juce::OwnedArray<juce::ToggleButton> ticks;
+        juce::StringArray ids;
+        KeepChoices(const juce::StringArray& songIds, const juce::StringArray& titles) : ids(songIds)
+        {
+            for (auto& t : titles)
+            {
+                auto* b = ticks.add(new juce::ToggleButton("Keep mine: " + t));
+                b->setToggleState(true, juce::dontSendNotification); // the newer copy wins unless you say otherwise
+                b->setColour(juce::ToggleButton::textColourId, Theme::ink);
+                b->setColour(juce::ToggleButton::tickColourId, Theme::ink);
+                addAndMakeVisible(b);
+            }
+            setSize(420, rowH() * ticks.size() + 4);
+        }
+        static int rowH() { return Pixel::touchUi ? 48 : 28; }
+        void resized() override
+        {
+            int y = 2;
+            for (auto* b : ticks) { b->setBounds(0, y, getWidth(), rowH() - 4); y += rowH(); }
+        }
+        juce::StringArray kept() const
+        {
+            juce::StringArray out;
+            for (int i = 0; i < ticks.size(); ++i)
+                if (ticks[i]->getToggleState())
+                    out.add(ids[i]);
+            return out;
+        }
+    };
+}
+
+void MainComponent::importPackFileWith(const juce::File& packFile, int keepPolicy)
+{
     showLibrary();
     auto info = Library::inspect(packFile, libraryRoot);
     if (!info.valid)
@@ -3572,14 +3690,14 @@ void MainComponent::importPackFile(const juce::File& packFile)
         return;
     }
 
-    auto doImport = [sp = juce::Component::SafePointer<MainComponent>(this), packFile, info]
+    auto doImport = [sp = juce::Component::SafePointer<MainComponent>(this), packFile, info](juce::StringArray keep)
     {
         if (sp == nullptr)
             return;
         if (info.existingFolder.isDirectory())
             sp->releaseBookIfOpen(info.existingFolder);
         juce::File placed;
-        const auto error = Library::importPack(packFile, sp->libraryRoot, &placed);
+        const auto error = Library::importPack(packFile, sp->libraryRoot, &placed, keep);
         if (error.isNotEmpty())
         {
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "Import failed", error);
@@ -3587,29 +3705,51 @@ void MainComponent::importPackFile(const juce::File& packFile)
         }
         if (sp->library != nullptr)
             sp->library->reload(info.book.id);
-        sp->setStatus((info.existingFolder.isDirectory() ? "Updated " : "Added ") + info.book.title);
+        sp->setStatus((info.existingFolder.isDirectory() ? "Updated " : "Added ") + info.book.title
+                      + (keep.isEmpty() ? juce::String() : " - kept your " + juce::String(keep.size()) + (keep.size() == 1 ? " newer song" : " newer songs")));
+        if (sp->uiTestMode)
+            std::cout << "IMPORT_OK " << info.book.title << " kept=" << keep.size() << std::endl;
     };
 
     if (!info.existingFolder.isDirectory())
     {
-        doImport();
+        doImport({});
+        return;
+    }
+    if (keepPolicy != 0)
+    {
+        doImport(keepPolicy == 1 ? info.newerSongIds : juce::StringArray());
         return;
     }
 
     auto message = "\"" + info.book.title + "\" is already on your shelf.\n\nThe " + juce::String((int) info.book.songs.size())
                  + (info.book.songs.size() == 1 ? " song" : " songs") + " in the file replace the same songs here; other songs are kept. "
                  "A backup of the book is made first.";
+    std::shared_ptr<KeepChoices> choices;
     if (info.newerHere > 0)
-        message += "\n\nCareful: " + juce::String(info.newerHere) + (info.newerHere == 1 ? " song here was" : " songs here were")
-                 + " changed more recently than the file.";
+    {
+        message += "\n\n" + juce::String(info.newerHere) + (info.newerHere == 1 ? " song here was" : " songs here were")
+                 + " changed more recently than the file. Ticked = keep the copy here; untick to take the file's.";
+        choices = std::make_shared<KeepChoices>(info.newerSongIds, info.newerSongTitles);
+    }
     auto* alert = new juce::AlertWindow("Update " + info.book.title + "?", message, juce::MessageBoxIconType::NoIcon);
+    if (choices != nullptr)
+        alert->addCustomComponent(choices.get());
     alert->addButton("Update", 1, juce::KeyPress(juce::KeyPress::returnKey));
     alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    alert->enterModalState(true, juce::ModalCallbackFunction::create([alert, doImport](int result)
+    if (uiTestMode) // tests: inside the (off-screen) window, never a dialog on the desktop
+    {
+        addAndMakeVisible(alert);
+        alert->setCentrePosition(getLocalBounds().getCentre());
+    }
+    alert->enterModalState(!uiTestMode, juce::ModalCallbackFunction::create([alert, doImport, choices](int result)
     {
         std::unique_ptr<juce::AlertWindow> owned(alert);
+        const auto keep = choices != nullptr ? choices->kept() : juce::StringArray();
+        if (choices != nullptr)
+            owned->removeCustomComponent(0);
         if (result == 1)
-            doImport();
+            doImport(keep);
     }));
 }
 

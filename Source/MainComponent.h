@@ -261,7 +261,12 @@ private:
     void openLibrarySong(const Library::Book& book, int songIndex);
     void openLooseProject(const juce::File& file);
     void sendBook(const Library::Book& book, int songIndex);
+    juce::File exportsFolderOverride; // --ui-exports-root (tests never write the real Exports folder)
+    juce::File exportsFolder() const;
+    static juce::File importStartFolder(); // Downloads when it exists (Quick Share, browsers, mail), else Documents
     void importPackClicked();
+    /** keepPolicy (tests): 0 = ask, 1 = keep newer songs here, 2 = take every song from the file. */
+    void importPackFileWith(const juce::File& packFile, int keepPolicy);
     void releaseBookIfOpen(const juce::File& bookFolder);
     void saveCurrentSong();
     // Tempo / time changes on a song with recordings ask once ("they won't stretch").
