@@ -1024,18 +1024,26 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
         {
             const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
             const juce::File png(v.upToFirstOccurrenceOf("|", false, false));
-            const auto type = v.contains("|") ? v.fromFirstOccurrenceOf("|", false, false) : juce::String();
-            juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this), png, type]
+            auto type = v.contains("|") ? v.fromFirstOccurrenceOf("|", false, false) : juce::String();
+            const bool advanced = type.endsWith("advanced");
+            type = type.upToFirstOccurrenceOf("|", false, false);
+            if (type == "advanced")
+                type = {};
+            juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this), png, type, advanced]
             {
                 if (sp == nullptr) return;
                 auto& dm = sp->engine.getDeviceManager();
                 if (type.isNotEmpty())
                     dm.setCurrentAudioDeviceType(type, true);
-                juce::Timer::callAfterDelay(1500, [sp, png]
+                juce::Timer::callAfterDelay(1500, [sp, png, advanced]
                 {
                     if (sp == nullptr) return;
-                    SettingsPanel panel(sp->engine);
+                    SettingsPanel::Hooks hooks;
+                    sp->configureSettings(hooks);
+                    SettingsPanel panel(sp->engine, hooks);
                     panel.setLookAndFeel(&sp->getLookAndFeel());
+                    panel.setSize(Pixel::touchUi ? 760 : 540, 100); // the height follows the content
+                    panel.setAdvancedOpen(advanced);
                     juce::Image image(juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true);
                     {
                         juce::Graphics g(image);
@@ -1149,6 +1157,16 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
                 juce::JUCEApplication::quit();
             });
         }
+        // --ui-assoc-root=<HKCU\\Software\\scratch\\> --ui-assoc=on|off: the .tdbook association code on a
+        // scratch key (the real HKCU\\Software\\Classes is only ever written from Settings, never in tests).
+        if (arg.startsWith("--ui-assoc-root="))
+        {
+            const auto root = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            if (root.startsWithIgnoreCase("HKEY_CURRENT_USER\\Software\\") && !root.containsIgnoreCase("\\Classes"))
+                assocTestRoot = root;
+        }
+        if (arg.startsWith("--ui-assoc="))
+            setAssociationOn(arg.fromFirstOccurrenceOf("=", false, false) == "on");
         // --ui-menu-dump=<txt>: the File menu's items (menu-word checks).
         if (arg.startsWith("--ui-menu-dump="))
         {
@@ -1434,6 +1452,18 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             });
         }
     }
+   #if JUCE_WINDOWS
+    // .tdbook association: if it's on but points at an older copy of TapeDeck (moved / renamed exe),
+    // point it here again. Never in test runs.
+    if (!uiTestMode)
+        if (auto* s = appProperties.getUserSettings(); s != nullptr && s->getBoolValue("tdbookAssociation", false))
+            if (const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile); !FileAssociation::isRegistered(exe))
+                FileAssociation::registerFor(exe);
+   #endif
+   #if JUCE_ANDROID
+    // Started by opening / sharing a .tdbook in another app: import it once we're on screen.
+    juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp != nullptr) sp->checkIncomingFile(); });
+   #endif
    #if ! JUCE_ANDROID
     if (!anyUiFlag && updateChecksOn())
     {
@@ -1452,17 +1482,202 @@ bool MainComponent::updateChecksOn()
 void MainComponent::configureAbout(AboutPanel& panel)
 {
    #if ! JUCE_ANDROID
-    juce::Component::SafePointer<MainComponent> safeThis(this);
-    panel.setUpdateControls(updateChecksOn(),
-        [safeThis](bool on)
-        {
-            if (safeThis != nullptr && !safeThis->uiTestMode)
-                if (auto* s = safeThis->appProperties.getUserSettings())
-                    s->setValue(UpdateCheck::settingKey, on);
-        },
-        [safeThis] { if (safeThis != nullptr) safeThis->checkForUpdates(false); });
+    // The update check moved to Settings > UPDATES; About keeps a link to it.
+    panel.setSettingsLink([sp = juce::Component::SafePointer<MainComponent>(this), p = juce::Component::SafePointer<AboutPanel>(&panel)]
+    {
+        if (p != nullptr)
+            if (auto* dw = p->findParentComponentOfClass<juce::DialogWindow>())
+                dw->exitModalState(0);
+        juce::MessageManager::callAsync([sp] { if (sp != nullptr) sp->settingsClicked(); });
+    });
    #else
     juce::ignoreUnused(panel);
+   #endif
+}
+
+void MainComponent::configureSettings(SettingsPanel::Hooks& h)
+{
+    juce::Component::SafePointer<MainComponent> sp(this);
+    h.getMonitoring = [sp] { return sp != nullptr && sp->engine.isMonitoring(); };
+    h.setMonitoring = [sp](bool on) { if (sp != nullptr) sp->setMonitoring(on); };
+    h.getCountIn = [sp] { return sp != nullptr ? sp->countInCombo.getSelectedId() - 1 : 0; };
+    h.setCountIn = [sp](int i)
+    {
+        if (sp == nullptr) return;
+        sp->countInCombo.setSelectedId(i + 1, juce::dontSendNotification);
+        sp->saveSettings(); // the default for next time too
+    };
+    h.getLibraryText = [sp]
+    {
+        if (sp == nullptr) return juce::String();
+        return sp->library != nullptr ? sp->library->locationText() : sp->libraryRoot.getFullPathName();
+    };
+   #if !(JUCE_ANDROID || JUCE_IOS)
+    h.changeLibrary = [sp] { if (sp != nullptr) sp->changeLibraryFolder(); };
+    h.openLibraryFolder = [sp]
+    {
+        if (sp == nullptr) return;
+        sp->libraryRoot.createDirectory();
+        sp->libraryRoot.startAsProcess();
+    };
+    h.getUpdateChecks = [sp] { return sp != nullptr && sp->updateChecksOn(); };
+    h.setUpdateChecks = [sp](bool on)
+    {
+        if (sp != nullptr && !sp->uiTestMode)
+            if (auto* s = sp->appProperties.getUserSettings())
+            {
+                s->setValue(UpdateCheck::settingKey, on);
+                s->saveIfNeeded();
+            }
+    };
+    h.checkUpdatesNow = [sp] { if (sp != nullptr) sp->checkForUpdates(false); };
+   #endif
+    if (FileAssociation::supported)
+    {
+        h.getAssociation = [sp] { return sp != nullptr && sp->associationOn(); };
+        h.setAssociation = [sp](bool on) { if (sp != nullptr) sp->setAssociationOn(on); };
+    }
+}
+
+bool MainComponent::associationOn()
+{
+    const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    if (assocTestRoot.isNotEmpty())
+        return FileAssociation::isRegistered(exe, assocTestRoot);
+    if (uiTestMode)
+        return testAssociationOn;
+    auto* s = appProperties.getUserSettings();
+    return s != nullptr && s->getBoolValue("tdbookAssociation", false) && FileAssociation::isRegistered(exe);
+}
+
+void MainComponent::setAssociationOn(bool on)
+{
+    const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    if (assocTestRoot.isNotEmpty()) // tests: a scratch key, never the real HKCU\Software\Classes
+    {
+        const bool ok = on ? FileAssociation::registerFor(exe, assocTestRoot) : FileAssociation::unregister(assocTestRoot);
+        std::cout << "ASSOC " << (on ? "on" : "off") << " ok=" << (int) ok << " registered=" << (int) FileAssociation::isRegistered(exe, assocTestRoot) << std::endl;
+        return;
+    }
+    if (uiTestMode) // any other test run: remember it for the page, leave the registry alone
+    {
+        testAssociationOn = on;
+        std::cout << "ASSOC (test mode, registry untouched) " << (on ? "on" : "off") << std::endl;
+        return;
+    }
+    const bool ok = on ? FileAssociation::registerFor(exe) : FileAssociation::unregister();
+    if (auto* s = appProperties.getUserSettings())
+    {
+        s->setValue("tdbookAssociation", on);
+        s->saveIfNeeded();
+    }
+    setStatus(!ok ? juce::String("Couldn't change the .tdbook setting")
+                  : on ? "Double-clicking a .tdbook now opens it in TapeDeck" : ".tdbook files no longer open with TapeDeck");
+}
+
+void MainComponent::openedFromAnotherInstance(const juce::String& commandLine)
+{
+    juce::StringArray tokens;
+    tokens.addTokens(commandLine, true);
+    bool imported = false;
+    for (auto& t : tokens)
+    {
+        const auto path = t.unquoted().trim();
+        if (path.endsWithIgnoreCase(".tdbook") && juce::File::isAbsolutePath(path) && juce::File(path).existsAsFile())
+        {
+            importPackFile(juce::File(path));
+            imported = true;
+        }
+    }
+    if (uiTestMode)
+        std::cout << "ANOTHER_INSTANCE imported=" << (int) imported << " cmd=" << commandLine << std::endl;
+    else if (auto* window = dynamic_cast<juce::DocumentWindow*>(getTopLevelComponent()))
+    {
+        if (window->isMinimised())
+            window->setMinimised(false);
+        window->toFront(true);
+    }
+}
+
+void MainComponent::importFromUrl(const juce::URL& url)
+{
+    // Mobile: the picker / other app may have rotated us - let the rotation settle before prompting.
+    auto importLater = [sp = juce::Component::SafePointer<MainComponent>(this)](juce::File f)
+    {
+        juce::Timer::callAfterDelay(Pixel::touchUi ? 900 : 0, [sp, f] { if (sp != nullptr) sp->importPackFile(f); });
+    };
+    if (url.isLocalFile())
+    {
+        importLater(url.getLocalFile());
+        return;
+    }
+    // Android hands back a content:// URI: copy it somewhere we can unzip it from.
+    const auto temp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("import.tdbook");
+    temp.deleteFile();
+    std::unique_ptr<juce::InputStream> in(url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)));
+    {
+        juce::FileOutputStream out(temp);
+        if (in == nullptr || !out.openedOk() || out.writeFromInputStream(*in, -1) <= 0)
+        {
+            setStatus("Couldn't read that file");
+            return;
+        }
+        out.flush();
+    }
+    importLater(temp);
+}
+
+#if JUCE_ANDROID
+namespace
+{
+    /** The VIEW / SEND intent's file URI (empty if none), and consume the intent so a resume
+        doesn't import it again. */
+    juce::String takeIncomingUri()
+    {
+        auto* env = juce::getEnv();
+        auto activity = juce::getCurrentActivity();
+        if (env == nullptr || activity == nullptr)
+            return {};
+        juce::LocalRef<jclass> activityClass(env->GetObjectClass(activity.get()));
+        const auto getIntent = env->GetMethodID(activityClass.get(), "getIntent", "()Landroid/content/Intent;");
+        juce::LocalRef<jobject> intent(env->CallObjectMethod(activity.get(), getIntent));
+        if (intent == nullptr)
+            return {};
+        juce::LocalRef<jclass> intentClass(env->GetObjectClass(intent.get()));
+        const auto getAction = env->GetMethodID(intentClass.get(), "getAction", "()Ljava/lang/String;");
+        const auto action = juce::juceString((jstring) juce::LocalRef<jobject>(env->CallObjectMethod(intent.get(), getAction)).get());
+        juce::LocalRef<jobject> uri;
+        if (action == "android.intent.action.VIEW")
+            uri = juce::LocalRef<jobject>(env->CallObjectMethod(intent.get(), env->GetMethodID(intentClass.get(), "getData", "()Landroid/net/Uri;")));
+        else if (action == "android.intent.action.SEND")
+            uri = juce::LocalRef<jobject>(env->CallObjectMethod(intent.get(),
+                      env->GetMethodID(intentClass.get(), "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;"),
+                      juce::javaString("android.intent.extra.STREAM").get()));
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        if (uri == nullptr)
+            return {};
+        juce::LocalRef<jclass> uriClass(env->GetObjectClass(uri.get()));
+        const auto toString = env->GetMethodID(uriClass.get(), "toString", "()Ljava/lang/String;");
+        const auto text = juce::juceString((jstring) juce::LocalRef<jobject>(env->CallObjectMethod(uri.get(), toString)).get());
+        // Consume it: a plain Intent in its place.
+        juce::LocalRef<jobject> empty(env->NewObject(intentClass.get(), env->GetMethodID(intentClass.get(), "<init>", "()V")));
+        env->CallVoidMethod(activity.get(), env->GetMethodID(activityClass.get(), "setIntent", "(Landroid/content/Intent;)V"), empty.get());
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        return text;
+    }
+}
+#endif
+
+void MainComponent::checkIncomingFile()
+{
+   #if JUCE_ANDROID
+    const auto uri = takeIncomingUri();
+    if (uri.isEmpty() || uri == lastIncomingUri)
+        return;
+    lastIncomingUri = uri;
+    importFromUrl(juce::URL(uri));
    #endif
 }
 
@@ -2182,6 +2397,7 @@ void MainComponent::useLibraryFolder(const juce::File& folder)
 
 void MainComponent::appCameBack()
 {
+    checkIncomingFile(); // a .tdbook opened from Files / Quick Share while we were running
     if (!engine.isDeviceOpen() || engine.isRecording() || engine.isPlaying())
         return;
     inputsChanged(engine.preferUsbInterface());
@@ -2420,14 +2636,39 @@ void MainComponent::aboutClicked()
 
 void MainComponent::settingsClicked()
 {
+    SettingsPanel::Hooks hooks;
+    configureSettings(hooks);
     if (Pixel::touchUi)
     {
-        showMobileSheet("Settings", std::make_unique<SettingsPanel>(engine));
+        showMobileSheet("Settings", std::make_unique<SettingsPanel>(engine, hooks));
         return;
     }
 
+    // Desktop: the page scrolls inside the dialog (it's taller than a laptop screen with ADVANCED open).
+    struct SettingsPage : public juce::Component
+    {
+        SettingsPanel panel;
+        juce::Viewport viewport;
+        SettingsPage(AudioEngine& e, SettingsPanel::Hooks h) : panel(e, std::move(h))
+        {
+            viewport.setViewedComponent(&panel, false);
+            viewport.setScrollBarsShown(true, false);
+            addAndMakeVisible(viewport);
+            int maxH = 760;
+            if (const auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+                maxH = juce::jmin(maxH, d->userArea.getHeight() - 90);
+            setSize(560, juce::jmax(360, maxH));
+        }
+        ~SettingsPage() override { viewport.setViewedComponent(nullptr, false); }
+        void paint(juce::Graphics& g) override { g.fillAll(Theme::woodDark); }
+        void resized() override
+        {
+            viewport.setBounds(getLocalBounds());
+            panel.setSize(viewport.getMaximumVisibleWidth(), panel.getHeight());
+        }
+    };
     juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned(new SettingsPanel(engine));
+    options.content.setOwned(new SettingsPage(engine, hooks));
     options.dialogTitle = "Settings";
     options.dialogBackgroundColour = Theme::woodDark;
     options.escapeKeyTriggersCloseButton = true;
@@ -3614,28 +3855,7 @@ void MainComponent::importPackClicked()
         const auto url = fc.getURLResult();
         if (url.isEmpty())
             return;
-        // Mobile: the picker is portrait - let the rotation back settle before prompting.
-        auto importLater = [sp](juce::File f)
-        {
-            juce::Timer::callAfterDelay(Pixel::touchUi ? 900 : 0, [sp, f] { if (sp != nullptr) sp->importPackFile(f); });
-        };
-        if (url.isLocalFile())
-        {
-            importLater(url.getLocalFile());
-            return;
-        }
-        // Android hands back a content:// URI: copy it somewhere we can unzip it from.
-        const auto temp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("import.tdbook");
-        temp.deleteFile();
-        std::unique_ptr<juce::InputStream> in(url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)));
-        juce::FileOutputStream out(temp);
-        if (in == nullptr || !out.openedOk() || out.writeFromInputStream(*in, -1) <= 0)
-        {
-            sp->setStatus("Couldn't read that file");
-            return;
-        }
-        out.flush();
-        importLater(temp);
+        sp->importFromUrl(url);
     });
 }
 

@@ -15,6 +15,8 @@
 #include "SplashComponent.h"
 #include "UpdateCheck.h"
 #include "AboutPanel.h"
+#include "SettingsPanel.h"
+#include "FileAssociation.h"
 #include "LyricsSheet.h"
 #include <vector>
 
@@ -64,6 +66,10 @@ public:
     void showLibrary();
     /** Imports a .tdbook (asks before updating a book that's already on the shelf). */
     void importPackFile(const juce::File& packFile);
+
+    /** Single instance (Main.cpp): TapeDeck was started again, e.g. by double-clicking a .tdbook.
+        A .tdbook on that command line is imported here; otherwise this window comes to the front. */
+    void openedFromAnotherInstance(const juce::String& commandLine);
 
 private:
     void addTrackClicked();
@@ -249,6 +255,17 @@ private:
     void showUpdateNotice(const juce::String& latest, const juce::String& url);
     bool updateChecksOn();
     void configureAbout(AboutPanel& panel);
+    void configureSettings(SettingsPanel::Hooks& hooks);
+    // .tdbook association (Windows, Settings > LIBRARY). Tests: --ui-assoc-root=<scratch key>
+    // --ui-assoc=on|off; in any other test run the registry is never touched.
+    juce::String assocTestRoot;
+    bool testAssociationOn = false;
+    bool associationOn();
+    void setAssociationOn(bool on);
+    // Android: a .tdbook opened / shared from another app (VIEW / SEND intent).
+    void checkIncomingFile();
+    juce::String lastIncomingUri;
+    void importFromUrl(const juce::URL& url);
     std::unique_ptr<juce::XmlElement> savedDeviceState; // from settings; opened by openAudioDevice
     void openAudioDevice();
     // Library location (shown in the library footer; desktop can move it).

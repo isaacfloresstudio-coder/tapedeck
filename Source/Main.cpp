@@ -31,6 +31,26 @@ public:
         mainWindow = nullptr;
     }
 
+    // One TapeDeck at a time (two would fight over the audio device and the same song files).
+    // Starting it again - e.g. double-clicking a .tdbook - hands the command line to the running
+    // window (anotherInstanceStarted) instead. Test runs (--ui-* flags) stay independent so they
+    // never reach a TapeDeck someone is using, unless they ask for it with --ui-single-instance.
+    bool moreThanOneInstanceAllowed() override
+    {
+        const auto args = getCommandLineParameterArray();
+        bool testRun = false;
+        for (auto& arg : args)
+            testRun = testRun || arg.startsWith("--ui-");
+        return testRun && !args.contains("--ui-single-instance");
+    }
+
+    void anotherInstanceStarted(const juce::String& commandLine) override
+    {
+        if (mainWindow != nullptr)
+            if (auto* content = dynamic_cast<MainComponent*>(mainWindow->getContentComponent()))
+                content->openedFromAnotherInstance(commandLine);
+    }
+
     // Android/iOS: the app left the screen (home, app switch, call). The OS may kill it later
     // without running destructors, so write the autosave now.
     void suspended() override
