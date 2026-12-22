@@ -1093,6 +1093,29 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
                 }
             });
         }
+        // --ui-edit-book[=<new title>]: the library with the selected (newest) book's EDIT BOOK
+        // panel open (with a title: type it, pick colour 5 and press SAVE).
+        if (arg.startsWith("--ui-edit-book"))
+            juce::Timer::callAfterDelay(500, [sp = juce::Component::SafePointer<MainComponent>(this), t = arg.fromFirstOccurrenceOf("=", false, false)]
+            {
+                if (sp == nullptr) return;
+                sp->showLibrary();
+                if (sp->library != nullptr) sp->library->testEditBook(t);
+            });
+        // --ui-menu-dump=<txt>: the File menu's items (menu-word checks).
+        if (arg.startsWith("--ui-menu-dump="))
+        {
+            const juce::File out(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            juce::Timer::callAfterDelay(400, [sp = juce::Component::SafePointer<MainComponent>(this), out]
+            {
+                if (sp == nullptr) return;
+                juce::String text;
+                const auto menu = sp->getMenuForIndex(0, "File");
+                for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
+                    text << (it.getItem().isSeparator ? juce::String("----") : it.getItem().text + (it.getItem().isEnabled ? "" : "   (disabled)")) << "\n";
+                out.replaceWithText(text);
+            });
+        }
         // --ui-library-move=<dir>: what CHANGE... -> "Move them" does (tests).
         if (arg.startsWith("--ui-library-move="))
         {
@@ -1932,7 +1955,7 @@ bool MainComponent::handleKey(const juce::KeyPress& key)
     {
         showLibrary();
         if (library != nullptr)
-            library->startNewBook(Library::Kind::single);
+            library->startNewBook(); // the kind picked last time, like the + slot
         return true;
     }
 
@@ -3612,12 +3635,13 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
             menu.addItem(14, "Previous Song   (Ctrl+PgUp)", i > 0);
             menu.addItem(15, "Next Song   (Ctrl+PgDn)", i >= 0 && i + 1 < (int) book.songs.size());
         }
-        menu.addItem(1, "New Single...   (Ctrl+N)");
+        menu.addItem(1, "New Book...   (Ctrl+N)");
         menu.addItem(2, currentSongFile != juce::File() ? "Save Song   (Ctrl+S)" : "Save Project...   (Ctrl+S)");
        #if !(JUCE_ANDROID || JUCE_IOS)
         menu.addItem(3, "Open Project File...   (Ctrl+O)");
        #endif
         menu.addItem(7, "Import Book (.tdbook)...");
+        menu.addItem(17, "Send Book...", currentSongFile != juce::File());
         menu.addSeparator();
         menu.addItem(4, "Export Mixdown...   (Ctrl+E)");
        #if !(JUCE_ANDROID || JUCE_IOS)
@@ -3679,7 +3703,8 @@ void MainComponent::menuItemSelected(int menuItemID, int)
 
     switch (menuItemID)
     {
-        case 1: showLibrary(); if (library != nullptr) library->startNewBook(Library::Kind::single); break;
+        case 1: showLibrary(); if (library != nullptr) library->startNewBook(); break;
+        case 17: { Library::Book book; if (loadCurrentBook(book)) sendBook(book, -1); break; }
         case 6: showLibrary(); break;
         case 14: switchSong(-1); break;
         case 15: switchSong(1); break;

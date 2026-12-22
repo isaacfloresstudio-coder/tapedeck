@@ -9,13 +9,13 @@
 /**
  * The start screen: the library as a bookshelf. Thin books are singles, medium EPs, thick LPs,
  * each in a track colour with its title on the spine. Tapping a book opens it on the right
- * (below, in portrait): its songs, OPEN, + SONG, RENAME, DELETE. The dashed + slot after the
+ * (below, in portrait): its songs, OPEN, EDIT, + SONG, DELETE. The dashed + slot after the
  * last book opens a one-screen quick setup (SINGLE / EP / LP, title, songs, tempo, meter, colour);
  * IMPORT and SEND (the selected book) sit together in the top bar.
  * Loose projects from before the library show as a grey book.
  *
  * Keys: Enter / double-click a book opens its first song, 1-9 opens that song, Left/Right pick
- * the previous/next book, F2 renames, Delete deletes (asks first). Right-click a book for its
+ * the previous/next book, F2 edits (title, colour), Delete deletes (asks first). Right-click a book for its
  * menu.
  *
  * Owns no audio: opening, sending and importing are callbacks to MainComponent.
@@ -108,6 +108,19 @@ public:
     }
 
     void startNewBook(Library::Kind kind) { showNewBook(kind); }
+    /** File > New Book (Ctrl+N): the kind picked last time, like the + slot. */
+    void startNewBook() { showNewBook(lastNewKind); }
+    /** Test hook (--ui-edit-book): the selected book's EDIT BOOK panel. */
+    void testEditBook(const juce::String& newTitle = {})
+    {
+        editSelected();
+        if (newBook != nullptr && newTitle.isNotEmpty())
+        {
+            newBook->title.setText(newTitle, false);
+            newBook->colour = 4;
+            newBook->create.triggerClick();
+        }
+    }
 
     /** Test hook (--ui-new-book): the + slot's panel, optionally switching its KIND chip and
         pressing CREATE, so headless runs cover the same path as the clicks. */
@@ -537,7 +550,7 @@ private:
         juce::Viewport list;
         juce::Component rows;
         juce::OwnedArray<SongRow> songRows;
-        juce::TextButton open{"OPEN"}, addSong{"+ SONG"}, rename{"RENAME"}, remove{"DELETE"};
+        juce::TextButton open{"OPEN"}, addSong{"+ SONG"}, rename{"EDIT"}, remove{"DELETE"};
         juce::Rectangle<int> header;
 
         Panel()
@@ -551,11 +564,14 @@ private:
             open.setColour(juce::TextButton::buttonColourId, Theme::goldLight);
             open.setColour(juce::TextButton::textColourOffId, Theme::ink);
             open.setTooltip("Open the first song (Enter, or double-click the book)");
+            rename.setTooltip("Edit the book's title and colour (F2)");
+            addSong.setTooltip("Add a song to this book");
+            remove.setTooltip("Delete this book - it goes to a backup first (Del)");
             remove.setColour(juce::TextButton::buttonColourId, Theme::rec.withMultipliedBrightness(0.8f));
             remove.setColour(juce::TextButton::textColourOffId, Theme::textOnWood);
             open.onClick = [this] { owner->openSelected(); };
             addSong.onClick = [this] { owner->addSongToSelected(); };
-            rename.onClick = [this] { owner->renameSelected(); };
+            rename.onClick = [this] { owner->editSelected(); };
             remove.onClick = [this] { owner->deleteSelected(); };
         }
         ~Panel() override { list.setViewedComponent(nullptr, false); }
@@ -619,7 +635,7 @@ private:
             {
                 g.setColour(Theme::inkMuted);
                 g.setFont(Pixel::uiFont(13.0f, false));
-                g.drawFittedText("Your releases live here.\n\nStart one with + SINGLE (one song), + EP (2-6) or + LP (7-20). "
+                g.drawFittedText("Your releases live here.\n\nStart one with the dashed + on the shelf: a single (one song), an EP (2-6) or an LP (7-20). "
                                  "Each song opens in the deck; everything is saved inside its book, so a book can be "
                                  "sent between phone and PC in one file (SEND / IMPORT).",
                                  getLocalBounds().reduced(20), juce::Justification::centred, 10);
@@ -656,11 +672,11 @@ private:
             area.removeFromTop(8);
             auto buttons = area.removeFromBottom(44);
             area.removeFromBottom(8);
-            // OPEN | + SONG | RENAME   ...   DELETE (set apart, so it isn't hit by accident).
+            // OPEN | EDIT | + SONG   ...   DELETE (set apart, so it isn't hit by accident).
             const int n = addSong.isVisible() ? 4 : 3;
             const int gap = 6, apart = 18;
             const int w = (buttons.getWidth() - (n - 2) * gap - apart) / n;
-            for (auto* b : {&open, &addSong, &rename})
+            for (auto* b : {&open, &rename, &addSong})
                 if (b->isVisible())
                 {
                     b->setBounds(buttons.removeFromLeft(w));
@@ -695,6 +711,8 @@ private:
         std::vector<juce::Rectangle<int>> chips;
         // Feel mode: just TEMPO + METER for one song (tap a song's tag).
         bool feelOnly = false, hasRecordings = false;
+        // Edit mode (EDIT / F2 on a book): just TITLE + COLOUR. No delete here (that's on the card).
+        bool editOnly = false;
         juce::String heading;
         juce::TextButton sameAsBook{"BOOK DEFAULT"};
         int otherBeats = 4, otherUnit = 4; // a meter that isn't one of the chips
@@ -822,6 +840,22 @@ private:
             resized();
         }
 
+        void makeBookEditor(const juce::String& bookTitle, int bookColour)
+        {
+            editOnly = true;
+            for (auto* c : {(juce::Component*) &minus, (juce::Component*) &plus, (juce::Component*) &tempo, (juce::Component*) &tempoTap})
+                c->setVisible(false);
+            for (auto* k : kinds)
+                k->setVisible(false);
+            for (auto* m : meters)
+                m->setVisible(false);
+            title.setText(bookTitle, false);
+            title.applyFontToAllText(Pixel::uiFont(16.0f));
+            colour = bookColour;
+            create.setButtonText("SAVE");
+            resized();
+        }
+
         void updateMeters()
         {
             for (int i = 0; i < meters.size(); ++i)
@@ -843,7 +877,7 @@ private:
             auto r = getLocalBounds().reduced(18).withTrimmedTop(6);
             g.setColour(Theme::inkHeading);
             g.setFont(Pixel::displayFont(16.0f));
-            g.drawText(feelOnly ? heading.toUpperCase() : juce::String("NEW BOOK"), r.removeFromTop(24), juce::Justification::centredLeft, true);
+            g.drawText(feelOnly ? heading.toUpperCase() : juce::String(editOnly ? "EDIT BOOK" : "NEW BOOK"), r.removeFromTop(24), juce::Justification::centredLeft, true);
             if (feelOnly)
             {
                 g.setFont(Pixel::uiFont(11.0f, false));
@@ -851,6 +885,14 @@ private:
                 g.drawFittedText(hasRecordings ? "Has recordings: they keep their speed and won't follow a new tempo."
                                                : "Just this song. The rest keep the book's tempo.",
                                  18, getHeight() - 18 - 44 - 40, getWidth() - 36, 34, juce::Justification::centredLeft, 2);
+                g.setColour(Theme::inkHeading);
+            }
+            else if (editOnly)
+            {
+                g.setFont(Pixel::uiFont(11.0f, false));
+                g.setColour(Theme::inkMuted);
+                g.drawText("Song folders don't move when the title changes.",
+                           18, getHeight() - 18 - 44 - 26, getWidth() - 36, 18, juce::Justification::centredLeft, true);
                 g.setColour(Theme::inkHeading);
             }
             else if (kind != Library::Kind::single)
@@ -862,11 +904,11 @@ private:
                 g.setColour(Theme::inkHeading);
             }
             g.setFont(Pixel::uiFont(13.0f));
-            for (auto [label, y] : {std::pair<const char*, int>{feelOnly ? "" : "KIND", kinds[0]->getY()}, {feelOnly ? "" : "TITLE", title.getY()}, {kind == Library::Kind::single || feelOnly ? "" : "SONGS", minus.getY()},
-                                     {"TEMPO", tempo.getY()}, {"METER", meters[0]->getY()}, {feelOnly ? "" : "COLOUR", chips.empty() ? 0 : chips[0].getY()}})
+            for (auto [label, y] : {std::pair<const char*, int>{feelOnly || editOnly ? "" : "KIND", kinds[0]->getY()}, {feelOnly ? "" : "TITLE", title.getY()}, {kind == Library::Kind::single || feelOnly || editOnly ? "" : "SONGS", minus.getY()},
+                                     {editOnly ? "" : "TEMPO", tempo.getY()}, {editOnly ? "" : "METER", meters[0]->getY()}, {feelOnly ? "" : "COLOUR", chips.empty() ? 0 : chips[0].getY()}})
                 if (*label != 0)
                     g.drawText(label, 18, y, labelW, 40, juce::Justification::centredLeft, false);
-            if (kind != Library::Kind::single && !feelOnly)
+            if (kind != Library::Kind::single && !feelOnly && !editOnly)
             {
                 Pixel::box(g, songsValue, Theme::hud);
                 g.setColour(Theme::goldLight);
@@ -887,7 +929,9 @@ private:
             r.removeFromTop(34);
             const int rowH = 40, gap = 8;
             auto row = [&r, rowH, gap] { auto x = r.removeFromTop(rowH); r.removeFromTop(gap); return x.withTrimmedLeft(labelW); };
-            if (!feelOnly)
+            if (editOnly)
+                title.setBounds(row());
+            else if (!feelOnly)
             {
                 auto k = row();
                 for (auto* b : kinds)
@@ -897,19 +941,21 @@ private:
                 }
                 title.setBounds(row());
             }
-            if (kind != Library::Kind::single && !feelOnly)
+            if (kind != Library::Kind::single && !feelOnly && !editOnly)
             {
                 auto s = row();
                 minus.setBounds(s.removeFromLeft(48));
                 songsValue = s.removeFromLeft(64).reduced(6, 0);
                 plus.setBounds(s.removeFromLeft(48));
             }
+            if (!editOnly)
             {
                 auto t = row();
                 tempo.setBounds(t.removeFromLeft(96));
                 t.removeFromLeft(8);
                 tempoTap.setBounds(t.removeFromLeft(72));
             }
+            if (!editOnly)
             {
                 auto m = row();
                 for (auto* b : meters)
@@ -1021,7 +1067,7 @@ private:
     void layoutNewBook()
     {
         scrim.setBounds(getLocalBounds());
-        const int h = newBook->feelOnly ? 270 : newBook->kind == Library::Kind::single ? 408 : 458;
+        const int h = newBook->feelOnly ? 270 : newBook->editOnly ? 262 : newBook->kind == Library::Kind::single ? 408 : 458;
         auto r = juce::Rectangle<int>(juce::jmin(600, getWidth() - 20), juce::jmin(h, getHeight() - 16));
         // Touch keyboards cover the bottom half: keep the panel at the top.
         newBook->setBounds(r.withPosition((getWidth() - r.getWidth()) / 2, Pixel::touchUi ? 8 : (getHeight() - r.getHeight()) / 2));
@@ -1089,7 +1135,7 @@ private:
         juce::PopupMenu menu;
         menu.addItem(1, "Open first song");
         menu.addItem(2, "Add song", (int) b->songs.size() < Library::songCountRange(b->kind).getEnd());
-        menu.addItem(3, "Rename");
+        menu.addItem(3, "Edit book...   (F2)");
         menu.addItem(4, "Send...");
         menu.addSeparator();
         menu.addItem(5, "Delete...");
@@ -1098,7 +1144,7 @@ private:
             if (sp == nullptr) return;
             if (result == 1) sp->openSelected();
             if (result == 2) sp->addSongToSelected();
-            if (result == 3) sp->renameSelected();
+            if (result == 3) sp->editSelected();
             if (result == 4) sp->sendSelected(-1);
             if (result == 5) sp->deleteSelected();
         });
@@ -1129,7 +1175,7 @@ private:
         }
         if (key == juce::KeyPress::F2Key)
         {
-            renameSelected();
+            editSelected();
             return true;
         }
         if (key == juce::KeyPress::deleteKey)
@@ -1194,24 +1240,42 @@ private:
         }));
     }
 
-    void renameSelected()
+    /** EDIT / F2: the EDIT BOOK panel (title + colour). Delete stays on the card / Del key / menu. */
+    void editSelected()
     {
         auto* b = selectedBook();
         if (b == nullptr)
             return;
         const auto id = b->id;
-        askText("Rename " + Library::kindLabel(b->kind), b->title, [sp = juce::Component::SafePointer<LibraryComponent>(this), id](juce::String text)
+        newBook = std::make_unique<NewBookPanel>(b->kind, b->colour);
+        newBook->makeBookEditor(b->title, b->colour);
+        newBook->onCancel = [this] { juce::MessageManager::callAsync([sp = juce::Component::SafePointer<LibraryComponent>(this)] { if (sp) sp->closeNewBook(); }); };
+        newBook->onCreate = [this, id]
         {
-            if (sp == nullptr) return;
-            for (auto& book : sp->books)
-                if (book.id == id)
-                {
-                    book.title = text;
-                    book.modified = juce::Time::getCurrentTime();
-                    Library::saveBook(book);
-                }
-            sp->reload(id);
-        });
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<LibraryComponent>(this), id]
+            {
+                if (sp == nullptr || sp->newBook == nullptr) return;
+                const auto text = sp->newBook->title.getText().trim();
+                const int colour = sp->newBook->colour;
+                for (auto& book : sp->books)
+                    if (book.id == id && (text.isNotEmpty() || colour != book.colour))
+                    {
+                        if (text.isNotEmpty())
+                            book.title = text;
+                        book.colour = colour;
+                        book.modified = juce::Time::getCurrentTime();
+                        Library::saveBook(book);
+                    }
+                sp->closeNewBook();
+                sp->reload(id);
+            });
+        };
+        scrim.onTap = [this] { closeNewBook(); };
+        addAndMakeVisible(scrim);
+        addAndMakeVisible(*newBook);
+        layoutNewBook();
+        newBook->toFront(false);
+        newBook->title.grabKeyboardFocus();
     }
 
     void deleteSelected()
