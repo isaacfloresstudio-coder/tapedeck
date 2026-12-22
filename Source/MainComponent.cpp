@@ -172,6 +172,26 @@ MainComponent::MainComponent()
     monitorButton.onClick = [this] { setMonitoring(monitorButton.getToggleState()); };
     addAndMakeVisible(monitorButton);
 
+    if (Pixel::touchUi)
+    {
+        // One FEEL button (opens a sheet) instead of the small tempo / time / length / click /
+        // count-in fields, which stay as the model but aren't shown.
+        for (auto* c : std::initializer_list<juce::Component*>{&tempoLabel, &tempoEditor, &tapTempoButton, &timeSigLabel, &timeSigEditor,
+                                                               &lengthLabel, &lengthEditor, &clickLabel, &clickButton, &countInLabel, &countInCombo})
+            c->setVisible(false);
+        feelButton.getLines = [this]
+        {
+            const auto& m = engine.getMusicalTime();
+            const auto bpm = juce::String(m.tempoBpm, std::abs(m.tempoBpm - std::round(m.tempoBpm)) < 0.05 ? 0 : 1);
+            const int countIn = countInCombo.getSelectedId() - 1;
+            return juce::StringArray{bpm + " " + juce::String(m.beatsPerMeasure) + "/" + juce::String(m.beatUnit),
+                                     juce::String("CLICK ") + (clickButton.getToggleState() ? "ON" : "OFF") + "  -  "
+                                         + (countIn == 0 ? juce::String("NO COUNT-IN") : "COUNT-IN " + juce::String(countIn))};
+        };
+        feelButton.onClick = [this] { showFeelSheet(); };
+        addAndMakeVisible(feelButton);
+    }
+
     // Drawer bar
     mixerButton.setClickingTogglesState(true);
     mixerButton.setTooltip("Show the mixer (Tab)");
@@ -213,10 +233,19 @@ MainComponent::MainComponent()
     zoomOutButton.setTooltip("Zoom out (Ctrl+-)");
     zoomOutButton.onClick = [this] { timeline.zoomOut(); };
     headerHolder.addAndMakeVisible(tracksStrip);
-    tracksStrip.addAndMakeVisible(zoomOutButton);
     zoomInButton.setTooltip("Zoom in (Ctrl+=)");
     zoomInButton.onClick = [this] { timeline.zoomIn(); };
-    tracksStrip.addAndMakeVisible(zoomInButton);
+    // Touch: the TRACKS strip is only 28 px tall, so ZOOM - / + sit in the drawer bar (44 px).
+    for (auto* b : {&zoomOutButton, &zoomInButton})
+        if (Pixel::touchUi)
+            addAndMakeVisible(*b);
+        else
+            tracksStrip.addAndMakeVisible(*b);
+    if (Pixel::touchUi)
+    {
+        zoomOutButton.setButtonText("ZOOM -");
+        zoomInButton.setButtonText("ZOOM +");
+    }
     addTrackButton.onClick = [this] { addTrackClicked(); };
     headerHolder.addAndMakeVisible(addTrackButton);
 
@@ -665,11 +694,7 @@ void MainComponent::paintStatusBar(juce::Graphics& g)
     struct Prompt { const char* key; const char* label; };
     const Prompt prompts[] = {{"SPACE", "PLAY"}, {"R", "REC"}, {"T", "TAKES"}, {"L", "LOOP"}, {"I", "MONITOR"}, {"TAB", "MIXER"}};
     int x = area.getRight();
-   #if JUCE_ANDROID || JUCE_IOS
-    constexpr bool showKeyPrompts = false; // no keyboard on a phone/tablet
-   #else
-    constexpr bool showKeyPrompts = true;
-   #endif
+    constexpr bool showKeyPrompts = !Pixel::touchUi; // no keyboard on a phone/tablet
     for (int i = showKeyPrompts ? (int) std::size(prompts) - 1 : -1; i >= 0; --i)
     {
         const auto& p = prompts[i];
@@ -758,11 +783,18 @@ void MainComponent::resized()
 
     // Right cluster is anchored to the right edge so wider windows just get more air in the middle.
     const int rx = deckBounds.getRight() - 440;
+    // Touch: FEEL (one big button for tempo / time / length / click / count-in) + MONITOR.
+    const int feelX = deckBounds.getRight() - 128 - 8 - 112 - 8 - 156;
+    if (Pixel::touchUi)
+    {
+        feelButton.setBounds(feelX, dy + 10, 156, 76);
+        monitorButton.setBounds(feelButton.getRight() + 8, dy + 10, 112, 76);
+    }
 
     // The LCD gives up width on narrow windows (phones at 2x are 1200 wide) instead of running
     // under the tempo controls.
     const int lcdX = recordButton.getRight() + 20;
-    lcdBounds = {lcdX, dy + 10, juce::jlimit(196, 300, rx - 14 - lcdX), 76};
+    lcdBounds = {lcdX, dy + 10, juce::jlimit(196, 300, (Pixel::touchUi ? feelX : rx) - 14 - lcdX), 76};
     tempoLabel.setBounds(rx, dy + 6, 60, 14);
     tempoEditor.setBounds(rx, dy + 22, 62, 28);
     tapTempoButton.setBounds(rx + 66, dy + 22, 44, 30);
@@ -776,7 +808,8 @@ void MainComponent::resized()
     countInCombo.setBounds(rx + 232, dy + 22, 72, 28);
     countInLabel.setBounds(rx + 232, dy + 6, 72, 14);
 
-    monitorButton.setBounds(rx + 166, dy + 54, 138, 28);
+    if (!Pixel::touchUi)
+        monitorButton.setBounds(rx + 166, dy + 54, 138, 28);
 
     masterMeterBounds = {deckBounds.getRight() - 128, dy + 22, 116, 52};
 
@@ -785,8 +818,8 @@ void MainComponent::resized()
     drawerBarBounds = area.removeFromBottom(drawerBarHeight);
     mixerButton.setBounds(drawerBarBounds.getX() + 8, drawerBarBounds.getY() + 4, 110, drawerBarHeight - 8);
     {
-        // Touch: taller bar and wider steppers (22 px is too small for a finger).
-        const int bh = drawerBarHeight - 8, step = Pixel::touchUi ? 34 : 22;
+        // Touch: taller bar and 44 px steppers (22 px is too small for a finger).
+        const int bh = drawerBarHeight - 8, step = Pixel::touchUi ? 44 : 22;
         const int by = drawerBarBounds.getY() + 4;
         int x = mixerButton.getRight() + (Pixel::touchUi ? 14 : 24);
         loopButton.setBounds(x, by, 96, bh);           x += 96 + 8;
@@ -801,6 +834,11 @@ void MainComponent::resized()
         restPlusButton.setBounds(x, by, step, bh);
     }
     exportButton.setBounds(drawerBarBounds.getRight() - 178, drawerBarBounds.getY() + 4, 170, drawerBarHeight - 8);
+    if (Pixel::touchUi)
+    {
+        zoomInButton.setBounds(exportButton.getX() - 12 - 88, drawerBarBounds.getY() + 4, 88, drawerBarHeight - 8);
+        zoomOutButton.setBounds(zoomInButton.getX() - 6 - 88, drawerBarBounds.getY() + 4, 88, drawerBarHeight - 8);
+    }
 
     // Lyric sheet (InkWell) on the right of the tracks.
     if (lyricsSheet != nullptr)
@@ -810,11 +848,12 @@ void MainComponent::resized()
     const auto trackArea = area;
     if (Pixel::touchUi)
     {
-        // Phones: 3 tall rows fill the track area and the rest scroll (finger-sized controls
-        // beat seeing every track). Tablets with room keep at least the desktop height.
+        // Phones: track rows hold three 44 px lines (name + input / ARM M S FX / volume), so a
+        // row is at least 160 px: 2 rows on a landscape phone, more on tablets; the rest scroll
+        // (finger-sized controls beat seeing every track).
         const int lanes = area.getHeight() - TimelineComponent::rulerHeight - 16; // 16: horizontal scrollbar
-        const int visibleRows = juce::jmax(3, lanes / 140);
-        TimelineComponent::rowHeight = juce::jmax(96, lanes / visibleRows);
+        const int visibleRows = juce::jmax(1, lanes / 160);
+        TimelineComponent::rowHeight = juce::jmax(160, lanes / visibleRows);
     }
     auto headerArea = area.removeFromLeft(headerWidth);
     // The timeline's horizontal scrollbar takes the bottom strip: both columns show exactly the
@@ -824,18 +863,14 @@ void MainComponent::resized()
     headerViewport.setBounds(headerArea.withHeight(visibleHeight));
     timelineViewport.setBounds(area);
 
-    const int contentHeight = TimelineComponent::rulerHeight + trackComponents.size() * TimelineComponent::rowHeight + 48;
+    const int addTrackH = Pixel::touchUi ? 44 : 28;
+    const int contentHeight = TimelineComponent::rulerHeight + trackComponents.size() * TimelineComponent::rowHeight + addTrackH + 20;
     timeline.setMinimumHeight(juce::jmax(visibleHeight, contentHeight));
     timeline.relayout();
 
     headerHolder.setSize(headerWidth, juce::jmax(visibleHeight, contentHeight));
     pinStrips(timelineViewport.getViewPositionY());
-    if (Pixel::touchUi)
-    {
-        zoomOutButton.setBounds(headerWidth - 82, 1, 34, 24);
-        zoomInButton.setBounds(headerWidth - 44, 1, 34, 24);
-    }
-    else
+    if (!Pixel::touchUi) // (touch: in the drawer bar)
     {
         zoomOutButton.setBounds(headerWidth - 62, 3, 24, 20);
         zoomInButton.setBounds(headerWidth - 34, 3, 24, 20);
@@ -844,7 +879,7 @@ void MainComponent::resized()
         trackComponents.getUnchecked(i)->setBounds(0, TimelineComponent::rulerHeight + i * TimelineComponent::rowHeight,
                                                    headerWidth, TimelineComponent::rowHeight);
     addTrackButton.setBounds(8, TimelineComponent::rulerHeight + trackComponents.size() * TimelineComponent::rowHeight + 8,
-                             headerWidth - 16, 28);
+                             headerWidth - 16, addTrackH);
 
     // Mixer drawer overlays the bottom of the track area.
     const int drawerH = juce::jmin(mixerDrawerHeight, trackArea.getHeight());
@@ -968,6 +1003,12 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
         }
         if (arg == "--ui-lyrics")
             setLyricsOpen(true);
+        if (arg == "--ui-feel" && Pixel::touchUi) // touch: the FEEL sheet
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->showFeelSheet(); });
+        if (arg == "--ui-settings" && Pixel::touchUi) // touch: the Settings sheet (desktop: a real dialog, so not in tests)
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->settingsClicked(); });
+        if (arg == "--ui-song-sheet" && Pixel::touchUi) // touch: the song sheet (desktop: a popup menu)
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->showSongMenu(); });
         // --ui-transport-log=<txt>: after every key press, append "marker playhead playing"
         // (real-input transport tests).
         if (arg.startsWith("--ui-transport-log="))
@@ -2780,7 +2821,11 @@ void MainComponent::timerCallback()
 
     // Status bar (armed list, device info) changes rarely - refresh it a few times a second.
     if (++statusRefreshCounter % 10 == 0)
+    {
         repaint(statusBounds);
+        if (Pixel::touchUi)
+            feelButton.repaint(); // tempo / click / count-in summary
+    }
 }
 
 void MainComponent::copyRangeFromTrack(int trackIndex, double fromSeconds, double toSeconds, const juce::String& rangeDescription)
@@ -3565,6 +3610,181 @@ namespace
             }
         }
     };
+}
+
+namespace
+{
+    /** Touch: the FEEL sheet - tempo, time signature, length, click and count-in with 44 px
+        controls. Every change goes through the deck's own fields / functions (so recordings
+        still ask once before the grid moves under them). */
+    struct FeelPanel : public juce::Component, private juce::Timer
+    {
+        struct Hooks
+        {
+            std::function<double()> tempo;       std::function<void(double)> setTempo;   std::function<void()> tap;
+            std::function<int()> beats, unit;    std::function<void(int, int)> setSig;
+            std::function<int()> length;         std::function<void(int)> setLength;
+            std::function<bool()> click;         std::function<void(bool)> setClick;
+            std::function<int()> countIn;        std::function<void(int)> setCountIn;
+        } h;
+        juce::TextButton tempoMinus{"-"}, tempoPlus{"+"}, tapButton{"TAP"}, lenMinus{"-"}, lenPlus{"+"}, clickToggle;
+        juce::TextEditor tempoField, sigField, lenField;
+        juce::OwnedArray<juce::TextButton> sigChips, countChips;
+        std::vector<std::pair<int, juce::String>> labels; // y, text
+        static constexpr int rowH = 44, gap = 12, labelW = 150;
+
+        explicit FeelPanel(Hooks hooks) : h(std::move(hooks))
+        {
+            auto field = [this](juce::TextEditor& e, const juce::String& allowed, juce::TextInputTarget::VirtualKeyboardType pad, std::function<void()> apply)
+            {
+                e.setJustification(juce::Justification::centred);
+                e.setInputRestrictions(6, allowed);
+                Pixel::numberField(e, Pixel::displayFont(16.0f), pad);
+                e.onReturnKey = [this, apply] { apply(); unfocusAllComponents(); };
+                e.onFocusLost = apply;
+                addAndMakeVisible(e);
+            };
+            field(tempoField, "0123456789.", juce::TextInputTarget::decimalKeyboard, [this] { h.setTempo(tempoField.getText().getDoubleValue()); refresh(true); });
+            field(sigField, "0123456789/", juce::TextInputTarget::phoneNumberKeyboard, [this]
+            {
+                const auto t = juce::StringArray::fromTokens(sigField.getText(), "/", "");
+                h.setSig(t[0].getIntValue(), t.size() > 1 ? t[1].getIntValue() : h.unit());
+                refresh(true);
+            });
+            field(lenField, "0123456789", juce::TextInputTarget::numericKeyboard, [this] { h.setLength(lenField.getText().getIntValue()); refresh(true); });
+            tempoMinus.onClick = [this] { h.setTempo(std::round(h.tempo()) - 1.0); refresh(true); };
+            tempoPlus.onClick = [this] { h.setTempo(std::round(h.tempo()) + 1.0); refresh(true); };
+            tapButton.onClick = [this] { h.tap(); refresh(true); };
+            lenMinus.onClick = [this] { h.setLength(juce::jmax(1, h.length() - 4)); refresh(true); };
+            lenPlus.onClick = [this] { h.setLength(h.length() + 4); refresh(true); };
+            clickToggle.onClick = [this] { h.setClick(!h.click()); refresh(true); };
+            for (auto* b : {&tempoMinus, &tempoPlus, &tapButton, &lenMinus, &lenPlus, &clickToggle})
+                addAndMakeVisible(*b);
+            for (auto s : {"4/4", "3/4", "6/8", "5/4"})
+            {
+                auto* b = sigChips.add(new juce::TextButton(s));
+                b->onClick = [this, s]
+                {
+                    const auto t = juce::StringArray::fromTokens(s, "/", "");
+                    h.setSig(t[0].getIntValue(), t[1].getIntValue());
+                    refresh(true);
+                };
+                addAndMakeVisible(b);
+            }
+            for (int i = 0; i < 3; ++i)
+            {
+                auto* b = countChips.add(new juce::TextButton(i == 0 ? "OFF" : i == 1 ? "1 BAR" : "2 BARS"));
+                b->onClick = [this, i] { h.setCountIn(i); refresh(true); };
+                addAndMakeVisible(b);
+            }
+            setSize(700, 5 * (rowH + gap) + gap + 40);
+            refresh(true);
+            startTimer(400); // values can change behind us (the "recordings" question, the deck)
+        }
+
+        static void gold(juce::TextButton& b, bool on)
+        {
+            b.setColour(juce::TextButton::buttonColourId, on ? Theme::goldLight : Theme::wood);
+            b.setColour(juce::TextButton::textColourOffId, on ? Theme::ink : Theme::textOnWood);
+        }
+
+        void refresh(bool force)
+        {
+            const double t = h.tempo();
+            if (force || !tempoField.hasKeyboardFocus(true))
+                tempoField.setText(juce::String(t, std::abs(t - std::round(t)) < 0.05 ? 0 : 1), juce::dontSendNotification);
+            if (force || !sigField.hasKeyboardFocus(true))
+                sigField.setText(juce::String(h.beats()) + "/" + juce::String(h.unit()), juce::dontSendNotification);
+            if (force || !lenField.hasKeyboardFocus(true))
+                lenField.setText(juce::String(h.length()), juce::dontSendNotification);
+            const auto sig = juce::String(h.beats()) + "/" + juce::String(h.unit());
+            for (auto* b : sigChips)
+                gold(*b, b->getButtonText() == sig);
+            for (int i = 0; i < countChips.size(); ++i)
+                gold(*countChips[i], i == h.countIn());
+            clickToggle.setButtonText(h.click() ? "CLICK ON" : "CLICK OFF");
+            gold(clickToggle, h.click());
+        }
+
+        void timerCallback() override { refresh(false); }
+
+        void paint(juce::Graphics& g) override
+        {
+            g.fillAll(Theme::woodDark);
+            g.setColour(Theme::goldPale);
+            g.setFont(Pixel::uiFont(13.0f));
+            for (auto& [y, text] : labels)
+                g.drawText(text, 16, y, labelW - 8, rowH, juce::Justification::centredLeft, false);
+            g.setColour(Theme::textOnWood.withAlpha(0.7f));
+            g.setFont(Pixel::uiFont(11.0f, false));
+            g.drawText("Songs with recordings ask once before the bars move under them.", 16, getHeight() - 32, getWidth() - 32, 20,
+                       juce::Justification::centredLeft, true);
+        }
+
+        void resized() override
+        {
+            labels.clear();
+            int y = gap;
+            auto row = [&](const juce::String& label)
+            {
+                labels.push_back({y, label});
+                auto r = juce::Rectangle<int>(16 + labelW, y, getWidth() - 32 - labelW, rowH);
+                y += rowH + gap;
+                return r;
+            };
+            auto place = [](juce::Rectangle<int>& r, juce::Component& c, int w) { c.setBounds(r.removeFromLeft(w)); r.removeFromLeft(8); };
+            auto r = row("TEMPO (BPM)");
+            place(r, tempoMinus, 56); place(r, tempoField, 110); place(r, tempoPlus, 56); place(r, tapButton, 96);
+            r = row("TIME");
+            for (auto* b : sigChips) place(r, *b, 72);
+            place(r, sigField, 80);
+            r = row("LENGTH (BARS)");
+            place(r, lenMinus, 56); place(r, lenField, 110); place(r, lenPlus, 56);
+            r = row("CLICK");
+            place(r, clickToggle, 150);
+            r = row("COUNT-IN");
+            for (auto* b : countChips) place(r, *b, 100);
+        }
+    };
+}
+
+void MainComponent::showFeelSheet()
+{
+    juce::Component::SafePointer<MainComponent> sp(this);
+    FeelPanel::Hooks h;
+    h.tempo = [sp] { return sp ? sp->engine.getMusicalTime().tempoBpm : 120.0; };
+    h.setTempo = [sp](double bpm)
+    {
+        if (!sp) return;
+        sp->tempoEditor.setText(juce::String(juce::jlimit(20.0, 400.0, bpm), 1), juce::dontSendNotification);
+        sp->applyMusicalTimeSettings();
+    };
+    h.tap = [sp] { if (sp) sp->tapTempoClicked(); };
+    h.beats = [sp] { return sp ? sp->engine.getMusicalTime().beatsPerMeasure : 4; };
+    h.unit = [sp] { return sp ? sp->engine.getMusicalTime().beatUnit : 4; };
+    h.setSig = [sp](int beats, int unit)
+    {
+        if (!sp) return;
+        sp->timeSigEditor.setText(juce::String(beats) + "/" + juce::String(unit), juce::dontSendNotification);
+        sp->applyMusicalTimeSettings();
+    };
+    h.length = [sp] { return sp ? sp->engine.getMusicalTime().songLengthMeasures : 60; };
+    h.setLength = [sp](int bars)
+    {
+        if (!sp) return;
+        sp->lengthEditor.setText(juce::String(juce::jmax(1, bars)), juce::dontSendNotification);
+        sp->applyMusicalTimeSettings();
+    };
+    h.click = [sp] { return sp && sp->clickButton.getToggleState(); };
+    h.setClick = [sp](bool on)
+    {
+        if (!sp) return;
+        sp->clickButton.setToggleState(on, juce::dontSendNotification);
+        sp->clickToggled();
+    };
+    h.countIn = [sp] { return sp ? sp->countInCombo.getSelectedId() - 1 : 0; };
+    h.setCountIn = [sp](int i) { if (sp) sp->countInCombo.setSelectedId(i + 1, juce::dontSendNotification); };
+    showMobileSheet("Feel", std::make_unique<FeelPanel>(std::move(h)));
 }
 
 void MainComponent::showSongMenu()

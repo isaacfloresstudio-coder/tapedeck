@@ -492,7 +492,9 @@ private:
         {
             const auto font = Pixel::displayFont(8.0f);
             const int w = juce::GlyphArrangement::getStringWidthInt(font, feel) + 20 + (locked ? 22 : 0);
-            feelBounds = getLocalBounds().reduced(10, 0).withTrimmedRight(Pixel::touchUi ? 84 : 96).removeFromRight(w).withSizeKeepingCentre(w, 26);
+            // The tempo tag is tapped: 44 px tall on touch (rows are 56 there).
+            feelBounds = getLocalBounds().reduced(10, 0).withTrimmedRight(Pixel::touchUi ? 84 : 96).removeFromRight(w)
+                             .withSizeKeepingCentre(Pixel::touchUi ? juce::jmax(w, 64) : w, Pixel::touchUi ? 44 : 26);
         }
 
         void paintButton(juce::Graphics& g, bool over, bool down) override
@@ -686,10 +688,11 @@ private:
             list.setBounds(area);
             const int rowW = list.getMaximumVisibleWidth() - 4;
             int y = 0;
+            const int rowH = Pixel::touchUi ? 56 : 44;
             for (auto* r : songRows)
             {
-                r->setBounds(0, y, rowW, 44);
-                y += 48;
+                r->setBounds(0, y, rowW, rowH);
+                y += rowH + 4;
             }
             rows.setSize(rowW, juce::jmax(y, 1));
         }
@@ -907,7 +910,7 @@ private:
             for (auto [label, y] : {std::pair<const char*, int>{feelOnly || editOnly ? "" : "KIND", kinds[0]->getY()}, {feelOnly ? "" : "TITLE", title.getY()}, {kind == Library::Kind::single || feelOnly || editOnly ? "" : "SONGS", minus.getY()},
                                      {editOnly ? "" : "TEMPO", tempo.getY()}, {editOnly ? "" : "METER", meters[0]->getY()}, {feelOnly ? "" : "COLOUR", chips.empty() ? 0 : chips[0].getY()}})
                 if (*label != 0)
-                    g.drawText(label, 18, y, labelW, 40, juce::Justification::centredLeft, false);
+                    g.drawText(label, 18, y, labelW, Pixel::touchUi ? 48 : 40, juce::Justification::centredLeft, false);
             if (kind != Library::Kind::single && !feelOnly && !editOnly)
             {
                 Pixel::box(g, songsValue, Theme::hud);
@@ -927,7 +930,7 @@ private:
         {
             auto r = getLocalBounds().reduced(18).withTrimmedTop(6);
             r.removeFromTop(34);
-            const int rowH = 40, gap = 8;
+            const int rowH = Pixel::touchUi ? 48 : 40, gap = 8; // touch: 48 px rows, 44 px colour swatches
             auto row = [&r, rowH, gap] { auto x = r.removeFromTop(rowH); r.removeFromTop(gap); return x.withTrimmedLeft(labelW); };
             if (editOnly)
                 title.setBounds(row());
@@ -968,9 +971,10 @@ private:
             if (!feelOnly)
             {
                 auto c = row();
+                const int chip = Pixel::touchUi ? 44 : 32;
                 for (int i = 0; i < 5; ++i)
                 {
-                    chips.push_back(c.removeFromLeft(36).withSizeKeepingCentre(32, 32));
+                    chips.push_back(c.removeFromLeft(chip + 4).withSizeKeepingCentre(chip, chip));
                     c.removeFromLeft(10);
                 }
             }
@@ -1067,7 +1071,9 @@ private:
     void layoutNewBook()
     {
         scrim.setBounds(getLocalBounds());
-        const int h = newBook->feelOnly ? 270 : newBook->editOnly ? 262 : newBook->kind == Library::Kind::single ? 408 : 458;
+        const int rows = newBook->feelOnly || newBook->editOnly ? 2 : newBook->kind == Library::Kind::single ? 5 : 6;
+        const int h = (newBook->feelOnly ? 270 : newBook->editOnly ? 262 : newBook->kind == Library::Kind::single ? 408 : 458)
+                      + (Pixel::touchUi ? rows * 8 : 0); // touch rows are 8 px taller
         auto r = juce::Rectangle<int>(juce::jmin(600, getWidth() - 20), juce::jmin(h, getHeight() - 16));
         // Touch keyboards cover the bottom half: keep the panel at the top.
         newBook->setBounds(r.withPosition((getWidth() - r.getWidth()) / 2, Pixel::touchUi ? 8 : (getHeight() - r.getHeight()) / 2));

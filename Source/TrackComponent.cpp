@@ -98,28 +98,29 @@ void TrackComponent::resized()
 {
     if (Pixel::touchUi)
     {
-        // Phones: three finger-sized rows (see the "3 tall rows" mobile board):
-        //   chip + name ......... input
+        // Phones: three finger-sized lines, every control at least 44 px tall (MainComponent
+        // gives touch rows >= 160 px):
+        //   chip + name ......... [input]
         //   [ARM] [M] [S] [FX]
         //   VOL =================== -2.0
         // Pan lives in the mixer drawer (and the portrait track page).
-        const int h = getHeight(), meterX = getWidth() - 18;
-        const int buttonH = juce::jlimit(32, 44, (h - 60) / 2);
-        chipBounds = {8, 8, 26, 26};
-        nameLabel.setBounds(40, 8, 140, 26);
-        ledBounds = {nameLabel.getX() + juce::jmin(nameLabel.getWidth() - 10, juce::GlyphArrangement::getStringWidthInt(nameLabel.getFont(), nameLabel.getText()) + 12), 17, 8, 8};
-        inputCombo.setBounds(meterX - 6 - 76, 8, 76, 28);
-        const int by = 8 + 26 + 8;
+        const int h = getHeight(), meterX = getWidth() - 18, lineH = 44, gap = 6;
+        const int top = juce::jmax(6, (h - 3 * lineH - 2 * gap) / 2);
+        chipBounds = {8, top + 9, 26, 26};
+        inputCombo.setBounds(meterX - 6 - 96, top, 96, lineH);
+        nameLabel.setBounds(40, top, inputCombo.getX() - 40 - 6, lineH);
+        ledBounds = {nameLabel.getX() + juce::jmin(nameLabel.getWidth() - 10, juce::GlyphArrangement::getStringWidthInt(nameLabel.getFont(), nameLabel.getText()) + 12), top + 18, 8, 8};
+        const int by = top + lineH + gap;
         int x = 8;
-        const int gap = 6, unit = (meterX - 6 - 8 - 3 * gap) / 6; // ARM 2 units, M 1, S 1, FX 2
-        armButton.setBounds(x, by, unit * 2, buttonH);   x += unit * 2 + gap;
-        muteButton.setBounds(x, by, unit, buttonH);      x += unit + gap;
-        soloButton.setBounds(x, by, unit, buttonH);      x += unit + gap;
-        fxButton.setBounds(x, by, meterX - 6 - x, buttonH);
-        const int vy = by + buttonH + juce::jmax(8, (h - (by + buttonH) - 26) / 2);
-        volLabelBounds = {8, vy, 30, 20};
-        volSlider.setBounds(40, vy, meterX - 6 - 40 - 58, 20);
-        volValueBounds = {volSlider.getRight() + 6, vy + 3, 56, 14};
+        const int unit = (meterX - 6 - 8 - 3 * gap) / 6; // ARM 2 units, M 1, S 1, FX 2
+        armButton.setBounds(x, by, unit * 2, lineH);   x += unit * 2 + gap;
+        muteButton.setBounds(x, by, unit, lineH);      x += unit + gap;
+        soloButton.setBounds(x, by, unit, lineH);      x += unit + gap;
+        fxButton.setBounds(x, by, meterX - 6 - x, lineH);
+        const int vy = by + lineH + gap;
+        volLabelBounds = {8, vy + 12, 30, 20};
+        volSlider.setBounds(40, vy, meterX - 6 - 40 - 58, lineH); // the whole 44 px strip drags
+        volValueBounds = {volSlider.getRight() + 6, vy + 15, 56, 14};
         panKnob.setVisible(false);
         panLabelBounds = {};
         meterBounds = {meterX, 6, 12, h - 14};
@@ -218,5 +219,5 @@ void TrackComponent::timerCallback()
     syncFromTrack();
     if (armButton.getToggleState() != track.isArmed())
         armButton.setToggleState(track.isArmed(), juce::dontSendNotification);
-    repaint(190, 11, 12, 12); // status LED
+    repaint(ledBounds.expanded(2)); // status LED
 }

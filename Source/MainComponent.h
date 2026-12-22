@@ -214,6 +214,32 @@ private:
     void openSongOfCurrentBook(int index);
     juce::PopupMenu buildSongMenu(const Library::Book& book, int current) const;
 
+    // Touch: tempo, time signature, length, click and count-in fold into one FEEL button that
+    // opens a sheet with finger-sized controls (the small deck fields stay as the model, hidden).
+    struct FeelButton : public juce::Button
+    {
+        std::function<juce::StringArray()> getLines; // {value, detail}
+        FeelButton() : juce::Button("Feel") {}
+        void paintButton(juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds();
+            Pixel::frame(g, r, down ? Theme::woodSelected : over ? Theme::bevelLight(Theme::wood) : Theme::wood, !down);
+            auto in = r.reduced(10, 7).translated(0, down ? 2 : 0);
+            const auto lines = getLines ? getLines() : juce::StringArray();
+            g.setColour(Theme::goldPale);
+            g.setFont(Pixel::uiFont(10.0f));
+            g.drawText("FEEL", in.removeFromTop(14), juce::Justification::centredLeft, false);
+            g.setColour(Theme::goldLight);
+            g.setFont(Pixel::displayFont(16.0f));
+            g.drawFittedText(lines[0], in.removeFromTop(30), juce::Justification::centredLeft, 1, 0.5f);
+            g.setColour(Theme::textOnWood);
+            g.setFont(Pixel::uiFont(10.0f));
+            g.drawFittedText(lines[1], in, juce::Justification::centredLeft, 1, 0.7f);
+        }
+    };
+    FeelButton feelButton;
+    void showFeelSheet();
+
     juce::Label tempoLabel{"", "TEMPO"};
     juce::TextEditor tempoEditor;
     juce::TextButton tapTempoButton{"Tap"};
@@ -376,9 +402,12 @@ private:
             g.setColour(Theme::goldLight);
             g.setFont(Pixel::displayFont(8.0f));
             g.drawText("TRACKS", 10, 0, 100, TimelineComponent::rulerHeight - Pixel::line, juce::Justification::centredLeft, false);
-            g.setColour(Theme::goldPale);
-            g.setFont(Pixel::uiFont(9.0f));
-            g.drawText("ZOOM", getWidth() - (Pixel::touchUi ? 126 : 106), 0, 40, TimelineComponent::rulerHeight - Pixel::line, juce::Justification::centredRight, false);
+            if (!Pixel::touchUi) // touch: ZOOM - / + are in the drawer bar
+            {
+                g.setColour(Theme::goldPale);
+                g.setFont(Pixel::uiFont(9.0f));
+                g.drawText("ZOOM", getWidth() - 106, 0, 40, TimelineComponent::rulerHeight - Pixel::line, juce::Justification::centredRight, false);
+            }
         }
     };
 
@@ -422,7 +451,7 @@ private:
 
     static constexpr int menuBarHeight = Pixel::touchUi ? 0 : 24; // touch: MENU button + sheet instead
     static constexpr int deckHeight = 96;
-    static constexpr int drawerBarHeight = Pixel::touchUi ? 40 : 32;
+    static constexpr int drawerBarHeight = Pixel::touchUi ? 52 : 32; // touch: 44 px buttons
     static constexpr int statusBarHeight = 24;
     static constexpr int headerWidth = 288;
     static constexpr int mixerDrawerHeight = MixerChannelComponent::preferredHeight + 22;

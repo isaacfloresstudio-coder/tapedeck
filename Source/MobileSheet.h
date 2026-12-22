@@ -17,7 +17,7 @@
 class MobileSheet : public juce::Component
 {
 public:
-    static constexpr int barHeight = 52;
+    static constexpr int barHeight = 56; // CLOSE is 44 px tall
     static constexpr int maxContentWidth = 760;
 
     std::function<void()> onClose;
