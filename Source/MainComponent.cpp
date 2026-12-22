@@ -1257,6 +1257,14 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
     }
     if (splash == nullptr)
         openAudioDevice();
+    // --ui-audio-type=<driver type> (tests, not saved): e.g. "Windows Audio" when the saved
+    // interface (ASIO) isn't plugged in, so recording tests still have a running device.
+    for (auto& arg : args)
+        if (arg.startsWith("--ui-audio-type="))
+        {
+            engine.getDeviceManager().setCurrentAudioDeviceType(arg.fromFirstOccurrenceOf("=", false, false).unquoted(), true);
+            inputsChanged({});
+        }
 
     // Opened with a .tdbook (double-click / "Open with"): import it.
     for (auto& arg : args)
