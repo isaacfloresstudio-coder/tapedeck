@@ -135,6 +135,25 @@ private:
             setResizeLimits(1100, 640, 10000, 10000);
            #endif
 
+           #if !(JUCE_ANDROID || JUCE_IOS)
+            // Layout checks: --ui-size=<w>x<h> (the content size, may be below the normal minimum,
+            // e.g. a 1200x540 phone), --ui-offscreen (out of sight; --ui-snapshot still renders it).
+            for (auto& arg : juce::JUCEApplication::getCommandLineParameterArray())
+                if (arg.startsWith("--ui-size="))
+                {
+                    const auto v = arg.fromFirstOccurrenceOf("=", false, false);
+                    const int w = v.upToFirstOccurrenceOf("x", false, true).getIntValue();
+                    const int h = v.fromFirstOccurrenceOf("x", false, true).getIntValue();
+                    if (w >= 320 && h >= 320)
+                    {
+                        setResizeLimits(320, 320, 10000, 10000);
+                        setContentComponentSize(w, h);
+                    }
+                }
+            if (juce::JUCEApplication::getCommandLineParameterArray().contains("--ui-offscreen"))
+                setTopLeftPosition(-12000, -12000); // not -32000: Windows treats that as minimised
+           #endif
+
             content->applyUiFlags(juce::JUCEApplication::getCommandLineParameterArray());
             setVisible(true);
 
