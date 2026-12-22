@@ -173,6 +173,41 @@ private:
     LogoButton logoButton;
     bool showWordmark = true;
 
+    // The open song's title (menu bar right end; touch: above the transport). For a library song
+    // it's a drop-down of the book's songs (current one ticked); a loose session shows the
+    // editable projectNameLabel instead.
+    struct SongTitleButton : public juce::Button
+    {
+        juce::String text;
+        bool leftAligned = false;
+        SongTitleButton() : juce::Button("Songs") { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
+        static juce::Font font() { return Pixel::uiFont(Pixel::touchUi ? 13.0f : 11.0f); }
+        int idealWidth() const { return juce::GlyphArrangement::getStringWidthInt(font(), text) + 22; }
+        void paintButton(juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds();
+            const int w = juce::jmin(r.getWidth(), idealWidth());
+            auto t = leftAligned ? r.removeFromLeft(w) : r.removeFromRight(w);
+            const auto c = over || down ? Theme::goldLight : Theme::textOnWood;
+            auto arrow = t.removeFromRight(14);
+            g.setColour(c);
+            g.setFont(font());
+            g.drawText(text, t, juce::Justification::centredLeft, true);
+            // 7x4 pixel down-arrow
+            const int ax = arrow.getX() + 4, ay = arrow.getCentreY() - 2;
+            for (int i = 0; i < 4; ++i)
+                g.fillRect(ax + i, ay + i, 7 - 2 * i, 1);
+        }
+    };
+    SongTitleButton songTitleButton;
+    void updateTitleDisplay();
+    bool loadCurrentBook(Library::Book& book) const;  // the open song's book (false = loose session)
+    int currentSongIndex(const Library::Book& book) const;
+    void showSongMenu();
+    void switchSong(int delta);                      // Ctrl+PgUp / Ctrl+PgDn
+    void openSongOfCurrentBook(int index);
+    juce::PopupMenu buildSongMenu(const Library::Book& book, int current) const;
+
     juce::Label tempoLabel{"", "TEMPO"};
     juce::TextEditor tempoEditor;
     juce::TextButton tapTempoButton{"Tap"};

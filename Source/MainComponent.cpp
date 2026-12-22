@@ -71,6 +71,10 @@ MainComponent::MainComponent()
         repaint();
     };
     addAndMakeVisible(projectNameLabel);
+    songTitleButton.setTooltip("Switch song (Ctrl+PgUp / Ctrl+PgDn)");
+    songTitleButton.leftAligned = Pixel::touchUi;
+    songTitleButton.onClick = [this] { showSongMenu(); };
+    addChildComponent(songTitleButton);
 
     if (!Pixel::touchUi)
     {
@@ -402,7 +406,7 @@ void MainComponent::offerRecovery()
                         safeThis->projectNameLabel.setText(safeThis->projectName.toUpperCase(), juce::dontSendNotification);
                     }
                 }
-                safeThis->hideLibrary();
+                safeThis->hideLibrary(); // (updates the title)
                 // Still unsaved: keep autosaving (and keep it on quit) until a real save.
                 safeThis->persistedState = {};
                 safeThis->autosavedState = {};
@@ -490,7 +494,10 @@ void MainComponent::paint(juce::Graphics& g)
     paintStatusBar(g);
 
     // Unsaved-changes marker next to the project name in the menu bar.
-    if (projectDirty)
+    if (projectDirty && songTitleButton.isVisible())
+        Pixel::box(g, {Pixel::touchUi ? songTitleButton.getX() + songTitleButton.idealWidth() + 4 : songTitleButton.getRight() + 4,
+                        songTitleButton.getBounds().getCentreY() - 4, 8, 8}, Theme::goldLight);
+    else if (projectDirty)
         Pixel::box(g, {Pixel::touchUi ? projectNameLabel.getX() + juce::GlyphArrangement::getStringWidthInt(projectNameLabel.getFont(), projectNameLabel.getText()) + 8
                                        : projectNameLabel.getRight() + 4,
                         projectNameLabel.getBounds().getCentreY() - 4, 8, 8}, Theme::goldLight);
@@ -706,7 +713,11 @@ void MainComponent::resized()
     auto menuRow = area.removeFromTop(menuBarHeight);
     menuBarComponent.setBounds(menuRow);
     if (!Pixel::touchUi)
+    {
         projectNameLabel.setBounds(menuRow.getRight() - 300, 0, 280, menuBarHeight - Pixel::line);
+        const int w = juce::jmin(420, songTitleButton.idealWidth() + 8);
+        songTitleButton.setBounds(menuRow.getRight() - 20 - w, 0, w, menuBarHeight - Pixel::line);
+    }
 
     // Deck
     deckBounds = area.removeFromTop(deckHeight);
@@ -730,6 +741,7 @@ void MainComponent::resized()
         redoButton.setBounds(undoButton.getRight() + 6, dy + 10, narrow ? 52 : 62, 76);
         projectNameLabel.setBounds(redoButton.getRight() + 10, dy + 3, 270, 18);
         projectNameLabel.setJustificationType(juce::Justification::centredLeft);
+        songTitleButton.setBounds(redoButton.getRight() + 6, dy, juce::jmin(360, songTitleButton.idealWidth() + 8), 24);
         if (menuSheet != nullptr)
             menuSheet->setBounds(getLocalBounds());
     }
@@ -934,6 +946,25 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             for (const auto& b : Library::loadAll(libraryRoot))
                 if (b.title == v.upToLastOccurrenceOf(":", false, false))
                     openLibrarySong(b, v.fromLastOccurrenceOf(":", false, false).getIntValue() - 1);
+        }
+        // --ui-switch-song=<+1|-1>: Ctrl+PgDn / Ctrl+PgUp; --ui-song-menu-dump=<txt>: the title and
+        // the song drop-down's items ("*" = ticked) - popup menus can't be snapshotted.
+        if (arg.startsWith("--ui-switch-song="))
+            switchSong(arg.fromFirstOccurrenceOf("=", false, false).getIntValue());
+        if (arg.startsWith("--ui-song-menu-dump="))
+        {
+            const juce::File out(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            Library::Book book;
+            juce::String text = "TITLE=" + (songTitleButton.isVisible() ? songTitleButton.text : "(label) " + projectNameLabel.getText()) + "\n";
+            const auto menu = loadCurrentBook(book) ? buildSongMenu(book, currentSongIndex(book)) : juce::PopupMenu();
+            for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
+                {
+                    const auto& item = it.getItem();
+                    text << (item.isSeparator ? juce::String("----") : (item.isTicked ? "* " : "  ") + item.text
+                             + (item.shortcutKeyDescription.isNotEmpty() ? "   [" + item.shortcutKeyDescription + "]" : juce::String())
+                             + (item.isEnabled ? "" : "   (disabled)")) << "\n";
+                }
+            out.replaceWithText(text);
         }
         if (arg == "--ui-lyrics")
             setLyricsOpen(true);
@@ -1908,6 +1939,13 @@ bool MainComponent::handleKey(const juce::KeyPress& key)
     if (key == juce::KeyPress('l', juce::ModifierKeys::commandModifier, 0))
     {
         showLibrary();
+        return true;
+    }
+
+    if (key == juce::KeyPress(juce::KeyPress::pageUpKey, juce::ModifierKeys::commandModifier, 0)
+        || key == juce::KeyPress(juce::KeyPress::pageDownKey, juce::ModifierKeys::commandModifier, 0))
+    {
+        switchSong(key.getKeyCode() == juce::KeyPress::pageUpKey ? -1 : 1);
         return true;
     }
 
@@ -3125,7 +3163,148 @@ void MainComponent::hideLibrary()
 {
     if (library != nullptr)
         library->setVisible(false);
+    updateTitleDisplay(); // song titles may have been renamed in the library
     grabKeyboardFocus();
+}
+
+bool MainComponent::loadCurrentBook(Library::Book& book) const
+{
+    return currentSongFile != juce::File()
+        && Library::loadBook(currentSongFile.getParentDirectory().getParentDirectory(), book);
+}
+
+int MainComponent::currentSongIndex(const Library::Book& book) const
+{
+    for (int i = 0; i < (int) book.songs.size(); ++i)
+        if (book.songProject(i) == currentSongFile)
+            return i;
+    return -1;
+}
+
+void MainComponent::updateTitleDisplay()
+{
+    Library::Book book;
+    const bool song = loadCurrentBook(book) && currentSongIndex(book) >= 0;
+    if (song)
+    {
+        const auto& title = book.songs[(size_t) currentSongIndex(book)].title;
+        // A single (or a song named like its book) shows just the title, not "NIGHT BUS - NIGHT BUS".
+        const bool justTitle = book.kind == Library::Kind::single || book.songs.size() == 1 || title.equalsIgnoreCase(book.title);
+        songTitleButton.text = (justTitle ? title : book.title + "  -  " + title).toUpperCase();
+        projectNameLabel.setText(songTitleButton.text, juce::dontSendNotification);
+    }
+    songTitleButton.setVisible(song);
+    projectNameLabel.setVisible(!song);
+    resized();
+    repaint();
+}
+
+juce::PopupMenu MainComponent::buildSongMenu(const Library::Book& book, int current) const
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader(book.title.toUpperCase());
+    for (int i = 0; i < (int) book.songs.size(); ++i)
+        menu.addItem(1 + i, juce::String(i + 1) + ".  " + book.songs[(size_t) i].title, true, i == current);
+    menu.addSeparator();
+    juce::PopupMenu::Item prev("Previous song"), next("Next song"), lib("Library");
+    prev.setID(1001).setEnabled(current > 0);
+    next.setID(1002).setEnabled(current >= 0 && current + 1 < (int) book.songs.size());
+    lib.setID(1003);
+    if (!Pixel::touchUi)
+    {
+        prev.shortcutKeyDescription = "Ctrl+PgUp";
+        next.shortcutKeyDescription = "Ctrl+PgDn";
+        lib.shortcutKeyDescription = "Ctrl+L";
+    }
+    menu.addItem(prev);
+    menu.addItem(next);
+    menu.addItem(lib);
+    return menu;
+}
+
+namespace
+{
+    /** Touch: the book's songs as big rows (current one gold); tap one to open it. */
+    struct SongListPanel : public juce::Component
+    {
+        std::function<void(int)> onPick;
+        juce::OwnedArray<juce::TextButton> rows;
+        SongListPanel(const Library::Book& book, int current)
+        {
+            for (int i = 0; i < (int) book.songs.size(); ++i)
+            {
+                auto* b = rows.add(new juce::TextButton(juce::String(i + 1) + ".  " + book.songs[(size_t) i].title.toUpperCase()));
+                if (i == current)
+                {
+                    b->setColour(juce::TextButton::buttonColourId, Theme::goldLight);
+                    b->setColour(juce::TextButton::textColourOffId, Theme::ink);
+                }
+                b->onClick = [this, i] { if (onPick) onPick(i); };
+                addAndMakeVisible(b);
+            }
+            setSize(600, juce::jmax(60, (int) book.songs.size() * 60 + 12));
+        }
+        void resized() override
+        {
+            int y = 6;
+            for (auto* b : rows)
+            {
+                b->setBounds(12, y, getWidth() - 24, 52);
+                y += 60;
+            }
+        }
+    };
+}
+
+void MainComponent::showSongMenu()
+{
+    Library::Book book;
+    if (!loadCurrentBook(book))
+        return;
+    const int current = currentSongIndex(book);
+    juce::Component::SafePointer<MainComponent> sp(this);
+    if (Pixel::touchUi)
+    {
+        auto panel = std::make_unique<SongListPanel>(book, current);
+        panel->onPick = [sp](int i)
+        {
+            juce::MessageManager::callAsync([sp, i] { if (sp) { sp->closeMobileSheet(); sp->openSongOfCurrentBook(i); } });
+        };
+        showMobileSheet(book.title, std::move(panel));
+        return;
+    }
+    buildSongMenu(book, current).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&songTitleButton), [sp, current](int id)
+    {
+        if (sp == nullptr || id == 0) return;
+        if (id == 1001) sp->switchSong(-1);
+        else if (id == 1002) sp->switchSong(1);
+        else if (id == 1003) sp->showLibrary();
+        else if (id - 1 != current) sp->openSongOfCurrentBook(id - 1);
+    });
+}
+
+void MainComponent::switchSong(int delta)
+{
+    Library::Book book;
+    if (!loadCurrentBook(book))
+        return;
+    const int target = currentSongIndex(book) + delta;
+    if (juce::isPositiveAndBelow(target, (int) book.songs.size()))
+        openSongOfCurrentBook(target);
+}
+
+void MainComponent::openSongOfCurrentBook(int index)
+{
+    Library::Book book;
+    if (!loadCurrentBook(book) || !juce::isPositiveAndBelow(index, (int) book.songs.size()))
+        return;
+    // Same as going back to the library: a take in progress stops (and is kept), and the song
+    // saves itself (openLibrarySong saves a changed song before loading the next).
+    if (engine.isRecording())
+        stopClicked();
+    if (engine.isPlaying())
+        engine.stopPlayback();
+    openLibrarySong(book, index);
 }
 
 void MainComponent::saveCurrentSong()
@@ -3228,6 +3407,7 @@ void MainComponent::releaseBookIfOpen(const juce::File& bookFolder)
     markPersisted();
     if (library != nullptr)
         library->setCanGoBack(false);
+    updateTitleDisplay();
 }
 
 void MainComponent::openLibrarySong(const Library::Book& book, int songIndex)
@@ -3268,12 +3448,11 @@ void MainComponent::openLibrarySong(const Library::Book& book, int songIndex)
     currentSongTitle = song.title;
     tempoUnlocked = false;
     projectName = song.title;
-    projectNameLabel.setText((book.title + "  -  " + song.title).toUpperCase(), juce::dontSendNotification);
     engine.applyPreferredInput(); // IN 1 on a Vocaster is a playback mix: use its mic
     rebuildTrackList();
     refreshMusicalTimeEditors();
     markPersisted();
-    hideLibrary();
+    hideLibrary(); // (updates the title)
     setStatus("Opened " + song.title + " (" + book.title + ")");
     repaint();
 }
@@ -3285,7 +3464,7 @@ void MainComponent::openLooseProject(const juce::File& file)
     currentSongTitle = {};
     recordingsFolder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Recordings");
     loadProjectFile(file);
-    hideLibrary();
+    hideLibrary(); // (updates the title)
 }
 
 void MainComponent::sendBook(const Library::Book& book, int songIndex)
@@ -3423,6 +3602,16 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
     if (topLevelMenuIndex == 0)
     {
         menu.addItem(6, "Library   (Ctrl+L)");
+        if (currentSongFile != juce::File())
+        {
+            Library::Book book;
+            const bool ok = loadCurrentBook(book);
+            const int i = ok ? currentSongIndex(book) : -1;
+            if (Pixel::touchUi)
+                menu.addItem(16, "Songs in this book...", ok);
+            menu.addItem(14, "Previous Song   (Ctrl+PgUp)", i > 0);
+            menu.addItem(15, "Next Song   (Ctrl+PgDn)", i >= 0 && i + 1 < (int) book.songs.size());
+        }
         menu.addItem(1, "New Single...   (Ctrl+N)");
         menu.addItem(2, currentSongFile != juce::File() ? "Save Song   (Ctrl+S)" : "Save Project...   (Ctrl+S)");
        #if !(JUCE_ANDROID || JUCE_IOS)
@@ -3492,6 +3681,9 @@ void MainComponent::menuItemSelected(int menuItemID, int)
     {
         case 1: showLibrary(); if (library != nullptr) library->startNewBook(Library::Kind::single); break;
         case 6: showLibrary(); break;
+        case 14: switchSong(-1); break;
+        case 15: switchSong(1); break;
+        case 16: showSongMenu(); break;
         case 7: importPackClicked(); break;
         case 2: saveClicked(); break;
         case 3: loadClicked(); break;
