@@ -1,3 +1,8 @@
+#if JUCE_ANDROID
+ // getEnv / getCurrentActivity / LocalRef, for the incoming .tdbook intent (checkIncomingFile).
+ // Must come before the first JUCE header.
+ #define JUCE_CORE_INCLUDE_JNI_HELPERS 1
+#endif
 #include "MainComponent.h"
 #include "AboutPanel.h"
 #include "AbletonExport.h"
