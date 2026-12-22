@@ -1,3 +1,8 @@
+#if JUCE_ANDROID
+ // getEnv / getCurrentActivity / LocalRef, for the incoming .tdbook intent (checkIncomingFile).
+ // Must come before the first JUCE header.
+ #define JUCE_CORE_INCLUDE_JNI_HELPERS 1
+#endif
 #include "MainComponent.h"
 #include "AboutPanel.h"
 #include "AbletonExport.h"
@@ -71,6 +76,17 @@ MainComponent::MainComponent()
         repaint();
     };
     addAndMakeVisible(projectNameLabel);
+    songTitleButton.setTooltip("Switch song (Ctrl+PgUp / Ctrl+PgDn)");
+    songTitleButton.leftAligned = Pixel::touchUi;
+    songTitleButton.onClick = [this] { showSongMenu(); };
+    addChildComponent(songTitleButton);
+
+    if (!Pixel::touchUi)
+    {
+        logoButton.setTooltip("Library (Ctrl+L)");
+        logoButton.onClick = [this] { showLibrary(); };
+        addAndMakeVisible(logoButton);
+    }
 
     // Transport
     rtzButton.setTooltip("Marker to bar 1 (Enter / Home)");
@@ -161,6 +177,26 @@ MainComponent::MainComponent()
     monitorButton.onClick = [this] { setMonitoring(monitorButton.getToggleState()); };
     addAndMakeVisible(monitorButton);
 
+    if (Pixel::touchUi)
+    {
+        // One FEEL button (opens a sheet) instead of the small tempo / time / length / click /
+        // count-in fields, which stay as the model but aren't shown.
+        for (auto* c : std::initializer_list<juce::Component*>{&tempoLabel, &tempoEditor, &tapTempoButton, &timeSigLabel, &timeSigEditor,
+                                                               &lengthLabel, &lengthEditor, &clickLabel, &clickButton, &countInLabel, &countInCombo})
+            c->setVisible(false);
+        feelButton.getLines = [this]
+        {
+            const auto& m = engine.getMusicalTime();
+            const auto bpm = juce::String(m.tempoBpm, std::abs(m.tempoBpm - std::round(m.tempoBpm)) < 0.05 ? 0 : 1);
+            const int countIn = countInCombo.getSelectedId() - 1;
+            return juce::StringArray{bpm + " " + juce::String(m.beatsPerMeasure) + "/" + juce::String(m.beatUnit),
+                                     juce::String("CLICK ") + (clickButton.getToggleState() ? "ON" : "OFF") + "  -  "
+                                         + (countIn == 0 ? juce::String("NO COUNT-IN") : "COUNT-IN " + juce::String(countIn))};
+        };
+        feelButton.onClick = [this] { showFeelSheet(); };
+        addAndMakeVisible(feelButton);
+    }
+
     // Drawer bar
     mixerButton.setClickingTogglesState(true);
     mixerButton.setTooltip("Show the mixer (Tab)");
@@ -191,7 +227,7 @@ MainComponent::MainComponent()
     restMinusButton.setTooltip("Fewer rest bars between takes");
     restPlusButton.setTooltip("More rest bars between takes");
     for (auto* b : {&recMinusButton, &recPlusButton, &restMinusButton, &restPlusButton})
-        addAndMakeVisible(*b);
+        addChildComponent(*b); // shown only while TAKES is on (refreshRecordingOptions)
     refreshRecordingOptions();
 
     exportButton.setTooltip("Render a WAV mixdown (Ctrl+E)");
@@ -202,10 +238,19 @@ MainComponent::MainComponent()
     zoomOutButton.setTooltip("Zoom out (Ctrl+-)");
     zoomOutButton.onClick = [this] { timeline.zoomOut(); };
     headerHolder.addAndMakeVisible(tracksStrip);
-    tracksStrip.addAndMakeVisible(zoomOutButton);
     zoomInButton.setTooltip("Zoom in (Ctrl+=)");
     zoomInButton.onClick = [this] { timeline.zoomIn(); };
-    tracksStrip.addAndMakeVisible(zoomInButton);
+    // Touch: the TRACKS strip is only 28 px tall, so ZOOM - / + sit in the drawer bar (44 px).
+    for (auto* b : {&zoomOutButton, &zoomInButton})
+        if (Pixel::touchUi)
+            addAndMakeVisible(*b);
+        else
+            tracksStrip.addAndMakeVisible(*b);
+    if (Pixel::touchUi)
+    {
+        zoomOutButton.setButtonText("ZOOM -");
+        zoomInButton.setButtonText("ZOOM +");
+    }
     addTrackButton.onClick = [this] { addTrackClicked(); };
     headerHolder.addAndMakeVisible(addTrackButton);
 
@@ -395,7 +440,7 @@ void MainComponent::offerRecovery()
                         safeThis->projectNameLabel.setText(safeThis->projectName.toUpperCase(), juce::dontSendNotification);
                     }
                 }
-                safeThis->hideLibrary();
+                safeThis->hideLibrary(); // (updates the title)
                 // Still unsaved: keep autosaving (and keep it on quit) until a real save.
                 safeThis->persistedState = {};
                 safeThis->autosavedState = {};
@@ -463,8 +508,10 @@ void MainComponent::paint(juce::Graphics& g)
     Pixel::frame(g, drawerBarBounds.withTrimmedTop(-Pixel::line), Theme::wood);
 
     // Take-mode steppers: "REC BARS [-] 2 [+]  REST [-] 1 [+]" - the value boxes are little LCDs.
+    // Only while TAKES is on; otherwise the bar stays quiet.
+    if (engine.isTakeModeEnabled())
     {
-        const bool on = engine.isTakeModeEnabled();
+        const bool on = true;
         g.setFont(Pixel::uiFont(9.0f));
         g.setColour(on ? Theme::goldPale : Theme::goldPale.withAlpha(0.5f));
         g.drawText("REC BARS", recLabelBounds, juce::Justification::centredRight, false);
@@ -481,7 +528,10 @@ void MainComponent::paint(juce::Graphics& g)
     paintStatusBar(g);
 
     // Unsaved-changes marker next to the project name in the menu bar.
-    if (projectDirty)
+    if (projectDirty && songTitleButton.isVisible())
+        Pixel::box(g, {Pixel::touchUi ? songTitleButton.getX() + songTitleButton.idealWidth() + 4 : songTitleButton.getRight() + 4,
+                        songTitleButton.getBounds().getCentreY() - 4, 8, 8}, Theme::goldLight);
+    else if (projectDirty)
         Pixel::box(g, {Pixel::touchUi ? projectNameLabel.getX() + juce::GlyphArrangement::getStringWidthInt(projectNameLabel.getFont(), projectNameLabel.getText()) + 8
                                        : projectNameLabel.getRight() + 4,
                         projectNameLabel.getBounds().getCentreY() - 4, 8, 8}, Theme::goldLight);
@@ -499,25 +549,9 @@ void MainComponent::paintDeck(juce::Graphics& g)
     g.setColour(Theme::ink);
     g.fillRect(deckBounds.getX(), deckBounds.getBottom() - Pixel::line, deckBounds.getWidth(), Pixel::line);
 
-    // Cassette logo (same 32x20 drawing as the mockup / app icon, at 2x) + wordmark.
-    // Touch: MENU / UNDO / REDO buttons sit there instead.
-    if (!Pixel::touchUi)
-    {
-        const int s2 = 2, lx = logoBounds.getX(), ly = logoBounds.getY();
-        auto px = [&](int x, int y, int w, int h, juce::Colour c) { g.setColour(c); g.fillRect(lx + x * s2, ly + y * s2, w * s2, h * s2); };
-        px(0, 0, 32, 20, Theme::ink);
-        px(1, 1, 30, 18, Theme::gold);
-        px(1, 1, 30, 2, Theme::goldLight);
-        px(4, 5, 24, 8, Theme::ink);
-        px(5, 6, 22, 6, Theme::hud);
-        px(7, 7, 4, 4, Theme::paperLight);  px(8, 8, 2, 2, Theme::ink);
-        px(21, 7, 4, 4, Theme::paperLight); px(22, 8, 2, 2, Theme::ink);
-        px(12, 8, 8, 2, Theme::inkMuted);
-        px(8, 15, 16, 4, Theme::wood);
-        px(9, 16, 2, 2, Theme::ink);        px(21, 16, 2, 2, Theme::ink);
-    }
-
-    if (!Pixel::touchUi)
+    // Cassette logo: logoButton (a child, clickable: the library). The wordmark beside it is
+    // dropped on narrow windows. Touch: MENU / UNDO / REDO buttons sit there instead.
+    if (!Pixel::touchUi && showWordmark)
     {
         g.setColour(Theme::ink);
         g.setFont(Pixel::displayFont(16.0f));
@@ -665,11 +699,7 @@ void MainComponent::paintStatusBar(juce::Graphics& g)
     struct Prompt { const char* key; const char* label; };
     const Prompt prompts[] = {{"SPACE", "PLAY"}, {"R", "REC"}, {"T", "TAKES"}, {"L", "LOOP"}, {"I", "MONITOR"}, {"TAB", "MIXER"}};
     int x = area.getRight();
-   #if JUCE_ANDROID || JUCE_IOS
-    constexpr bool showKeyPrompts = false; // no keyboard on a phone/tablet
-   #else
-    constexpr bool showKeyPrompts = true;
-   #endif
+    constexpr bool showKeyPrompts = !Pixel::touchUi; // no keyboard on a phone/tablet
     for (int i = showKeyPrompts ? (int) std::size(prompts) - 1 : -1; i >= 0; --i)
     {
         const auto& p = prompts[i];
@@ -713,12 +743,21 @@ void MainComponent::resized()
     auto menuRow = area.removeFromTop(menuBarHeight);
     menuBarComponent.setBounds(menuRow);
     if (!Pixel::touchUi)
+    {
         projectNameLabel.setBounds(menuRow.getRight() - 300, 0, 280, menuBarHeight - Pixel::line);
+        const int w = juce::jmin(420, songTitleButton.idealWidth() + 8);
+        songTitleButton.setBounds(menuRow.getRight() - 20 - w, 0, w, menuBarHeight - Pixel::line);
+    }
 
     // Deck
     deckBounds = area.removeFromTop(deckHeight);
     const int dx = deckBounds.getX(), dy = deckBounds.getY();
-    logoBounds = {dx + 16, dy + 16, 64, 40};
+    logoBounds = {dx + 16, dy + 16, 64, 44};
+    // Below 1200 px the wordmark goes (the transport moves left) so the LCD never runs under
+    // TEMPO / TIME (it needs 196 px; with the wordmark that only fits from ~1172 px up).
+    showWordmark = !Pixel::touchUi && deckBounds.getWidth() >= 1200;
+    if (!Pixel::touchUi)
+        logoButton.setBounds(logoBounds);
 
     if (Pixel::touchUi)
     {
@@ -732,13 +771,14 @@ void MainComponent::resized()
         redoButton.setBounds(undoButton.getRight() + 6, dy + 10, narrow ? 52 : 62, 76);
         projectNameLabel.setBounds(redoButton.getRight() + 10, dy + 3, 270, 18);
         projectNameLabel.setJustificationType(juce::Justification::centredLeft);
+        songTitleButton.setBounds(redoButton.getRight() + 6, dy, juce::jmin(360, songTitleButton.idealWidth() + 8), 24);
         if (menuSheet != nullptr)
             menuSheet->setBounds(getLocalBounds());
     }
 
     {
         const bool narrow = Pixel::touchUi && deckBounds.getWidth() < 1200;
-        int tx = Pixel::touchUi ? redoButton.getRight() + 10 : dx + 232;
+        int tx = Pixel::touchUi ? redoButton.getRight() + 10 : showWordmark ? dx + 232 : logoBounds.getRight() + 16;
         const int gap = narrow ? 4 : 6;
         rtzButton.setBounds(tx, dy + 24, narrow ? 46 : 52, 50);    tx = rtzButton.getRight() + gap;
         playButton.setBounds(tx, dy + 24, narrow ? 54 : 60, 50);   tx = playButton.getRight() + gap;
@@ -748,11 +788,18 @@ void MainComponent::resized()
 
     // Right cluster is anchored to the right edge so wider windows just get more air in the middle.
     const int rx = deckBounds.getRight() - 440;
+    // Touch: FEEL (one big button for tempo / time / length / click / count-in) + MONITOR.
+    const int feelX = deckBounds.getRight() - 128 - 8 - 112 - 8 - 156;
+    if (Pixel::touchUi)
+    {
+        feelButton.setBounds(feelX, dy + 10, 156, 76);
+        monitorButton.setBounds(feelButton.getRight() + 8, dy + 10, 112, 76);
+    }
 
     // The LCD gives up width on narrow windows (phones at 2x are 1200 wide) instead of running
     // under the tempo controls.
     const int lcdX = recordButton.getRight() + 20;
-    lcdBounds = {lcdX, dy + 10, juce::jlimit(196, 300, rx - 14 - lcdX), 76};
+    lcdBounds = {lcdX, dy + 10, juce::jlimit(196, 300, (Pixel::touchUi ? feelX : rx) - 14 - lcdX), 76};
     tempoLabel.setBounds(rx, dy + 6, 60, 14);
     tempoEditor.setBounds(rx, dy + 22, 62, 28);
     tapTempoButton.setBounds(rx + 66, dy + 22, 44, 30);
@@ -766,7 +813,8 @@ void MainComponent::resized()
     countInCombo.setBounds(rx + 232, dy + 22, 72, 28);
     countInLabel.setBounds(rx + 232, dy + 6, 72, 14);
 
-    monitorButton.setBounds(rx + 166, dy + 54, 138, 28);
+    if (!Pixel::touchUi)
+        monitorButton.setBounds(rx + 166, dy + 54, 138, 28);
 
     masterMeterBounds = {deckBounds.getRight() - 128, dy + 22, 116, 52};
 
@@ -775,8 +823,8 @@ void MainComponent::resized()
     drawerBarBounds = area.removeFromBottom(drawerBarHeight);
     mixerButton.setBounds(drawerBarBounds.getX() + 8, drawerBarBounds.getY() + 4, 110, drawerBarHeight - 8);
     {
-        // Touch: taller bar and wider steppers (22 px is too small for a finger).
-        const int bh = drawerBarHeight - 8, step = Pixel::touchUi ? 34 : 22;
+        // Touch: taller bar and 44 px steppers (22 px is too small for a finger).
+        const int bh = drawerBarHeight - 8, step = Pixel::touchUi ? 44 : 22;
         const int by = drawerBarBounds.getY() + 4;
         int x = mixerButton.getRight() + (Pixel::touchUi ? 14 : 24);
         loopButton.setBounds(x, by, 96, bh);           x += 96 + 8;
@@ -791,6 +839,11 @@ void MainComponent::resized()
         restPlusButton.setBounds(x, by, step, bh);
     }
     exportButton.setBounds(drawerBarBounds.getRight() - 178, drawerBarBounds.getY() + 4, 170, drawerBarHeight - 8);
+    if (Pixel::touchUi)
+    {
+        zoomInButton.setBounds(exportButton.getX() - 12 - 88, drawerBarBounds.getY() + 4, 88, drawerBarHeight - 8);
+        zoomOutButton.setBounds(zoomInButton.getX() - 6 - 88, drawerBarBounds.getY() + 4, 88, drawerBarHeight - 8);
+    }
 
     // Lyric sheet (InkWell) on the right of the tracks.
     if (lyricsSheet != nullptr)
@@ -800,11 +853,12 @@ void MainComponent::resized()
     const auto trackArea = area;
     if (Pixel::touchUi)
     {
-        // Phones: 3 tall rows fill the track area and the rest scroll (finger-sized controls
-        // beat seeing every track). Tablets with room keep at least the desktop height.
+        // Phones: track rows hold three 44 px lines (name + input / ARM M S FX / volume), so a
+        // row is at least 160 px: 2 rows on a landscape phone, more on tablets; the rest scroll
+        // (finger-sized controls beat seeing every track).
         const int lanes = area.getHeight() - TimelineComponent::rulerHeight - 16; // 16: horizontal scrollbar
-        const int visibleRows = juce::jmax(3, lanes / 140);
-        TimelineComponent::rowHeight = juce::jmax(96, lanes / visibleRows);
+        const int visibleRows = juce::jmax(1, lanes / 160);
+        TimelineComponent::rowHeight = juce::jmax(160, lanes / visibleRows);
     }
     auto headerArea = area.removeFromLeft(headerWidth);
     // The timeline's horizontal scrollbar takes the bottom strip: both columns show exactly the
@@ -814,18 +868,14 @@ void MainComponent::resized()
     headerViewport.setBounds(headerArea.withHeight(visibleHeight));
     timelineViewport.setBounds(area);
 
-    const int contentHeight = TimelineComponent::rulerHeight + trackComponents.size() * TimelineComponent::rowHeight + 48;
+    const int addTrackH = Pixel::touchUi ? 44 : 28;
+    const int contentHeight = TimelineComponent::rulerHeight + trackComponents.size() * TimelineComponent::rowHeight + addTrackH + 20;
     timeline.setMinimumHeight(juce::jmax(visibleHeight, contentHeight));
     timeline.relayout();
 
     headerHolder.setSize(headerWidth, juce::jmax(visibleHeight, contentHeight));
     pinStrips(timelineViewport.getViewPositionY());
-    if (Pixel::touchUi)
-    {
-        zoomOutButton.setBounds(headerWidth - 82, 1, 34, 24);
-        zoomInButton.setBounds(headerWidth - 44, 1, 34, 24);
-    }
-    else
+    if (!Pixel::touchUi) // (touch: in the drawer bar)
     {
         zoomOutButton.setBounds(headerWidth - 62, 3, 24, 20);
         zoomInButton.setBounds(headerWidth - 34, 3, 24, 20);
@@ -834,7 +884,7 @@ void MainComponent::resized()
         trackComponents.getUnchecked(i)->setBounds(0, TimelineComponent::rulerHeight + i * TimelineComponent::rowHeight,
                                                    headerWidth, TimelineComponent::rowHeight);
     addTrackButton.setBounds(8, TimelineComponent::rulerHeight + trackComponents.size() * TimelineComponent::rowHeight + 8,
-                             headerWidth - 16, 28);
+                             headerWidth - 16, addTrackH);
 
     // Mixer drawer overlays the bottom of the track area.
     const int drawerH = juce::jmin(mixerDrawerHeight, trackArea.getHeight());
@@ -937,8 +987,33 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
                 if (b.title == v.upToLastOccurrenceOf(":", false, false))
                     openLibrarySong(b, v.fromLastOccurrenceOf(":", false, false).getIntValue() - 1);
         }
+        // --ui-switch-song=<+1|-1>: Ctrl+PgDn / Ctrl+PgUp; --ui-song-menu-dump=<txt>: the title and
+        // the song drop-down's items ("*" = ticked) - popup menus can't be snapshotted.
+        if (arg.startsWith("--ui-switch-song="))
+            switchSong(arg.fromFirstOccurrenceOf("=", false, false).getIntValue());
+        if (arg.startsWith("--ui-song-menu-dump="))
+        {
+            const juce::File out(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            Library::Book book;
+            juce::String text = "TITLE=" + (songTitleButton.isVisible() ? songTitleButton.text : "(label) " + projectNameLabel.getText()) + "\n";
+            const auto menu = loadCurrentBook(book) ? buildSongMenu(book, currentSongIndex(book)) : juce::PopupMenu();
+            for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
+                {
+                    const auto& item = it.getItem();
+                    text << (item.isSeparator ? juce::String("----") : (item.isTicked ? "* " : "  ") + item.text
+                             + (item.shortcutKeyDescription.isNotEmpty() ? "   [" + item.shortcutKeyDescription + "]" : juce::String())
+                             + (item.isEnabled ? "" : "   (disabled)")) << "\n";
+                }
+            out.replaceWithText(text);
+        }
         if (arg == "--ui-lyrics")
             setLyricsOpen(true);
+        if (arg == "--ui-feel" && Pixel::touchUi) // touch: the FEEL sheet
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->showFeelSheet(); });
+        if (arg == "--ui-settings" && Pixel::touchUi) // touch: the Settings sheet (desktop: a real dialog, so not in tests)
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->settingsClicked(); });
+        if (arg == "--ui-song-sheet" && Pixel::touchUi) // touch: the song sheet (desktop: a popup menu)
+            juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->showSongMenu(); });
         // --ui-transport-log=<txt>: after every key press, append "marker playhead playing"
         // (real-input transport tests).
         if (arg.startsWith("--ui-transport-log="))
@@ -995,18 +1070,26 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
         {
             const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
             const juce::File png(v.upToFirstOccurrenceOf("|", false, false));
-            const auto type = v.contains("|") ? v.fromFirstOccurrenceOf("|", false, false) : juce::String();
-            juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this), png, type]
+            auto type = v.contains("|") ? v.fromFirstOccurrenceOf("|", false, false) : juce::String();
+            const bool advanced = type.endsWith("advanced");
+            type = type.upToFirstOccurrenceOf("|", false, false);
+            if (type == "advanced")
+                type = {};
+            juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this), png, type, advanced]
             {
                 if (sp == nullptr) return;
                 auto& dm = sp->engine.getDeviceManager();
                 if (type.isNotEmpty())
                     dm.setCurrentAudioDeviceType(type, true);
-                juce::Timer::callAfterDelay(1500, [sp, png]
+                juce::Timer::callAfterDelay(1500, [sp, png, advanced]
                 {
                     if (sp == nullptr) return;
-                    SettingsPanel panel(sp->engine);
+                    SettingsPanel::Hooks hooks;
+                    sp->configureSettings(hooks);
+                    SettingsPanel panel(sp->engine, hooks);
                     panel.setLookAndFeel(&sp->getLookAndFeel());
+                    panel.setSize(Pixel::touchUi ? 760 : 540, 100); // the height follows the content
+                    panel.setAdvancedOpen(advanced);
                     juce::Image image(juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true);
                     {
                         juce::Graphics g(image);
@@ -1064,6 +1147,86 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
                 }
             });
         }
+        // --ui-edit-book[=<new title>]: the library with the selected (newest) book's EDIT BOOK
+        // panel open (with a title: type it, pick colour 5 and press SAVE).
+        if (arg.startsWith("--ui-edit-book"))
+            juce::Timer::callAfterDelay(500, [sp = juce::Component::SafePointer<MainComponent>(this), t = arg.fromFirstOccurrenceOf("=", false, false)]
+            {
+                if (sp == nullptr) return;
+                sp->showLibrary();
+                if (sp->library != nullptr) sp->library->testEditBook(t);
+            });
+        // SEND / IMPORT tests: --ui-exports-root=<dir> (SEND writes there, no Explorer / share sheet),
+        // --ui-send=<book title>[:<song n>], --ui-import-pack=<file>[|ask|keepnewer|takeall],
+        // --ui-modal-snapshot=<png> (renders the open dialog after ~2 s, then quits).
+        if (arg.startsWith("--ui-exports-root="))
+            exportsFolderOverride = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+        if (arg.startsWith("--ui-send="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            const auto title = v.containsChar(':') ? v.upToLastOccurrenceOf(":", false, false) : v;
+            const int song = v.containsChar(':') ? v.fromLastOccurrenceOf(":", false, false).getIntValue() - 1 : -1;
+            juce::Timer::callAfterDelay(300, [sp = juce::Component::SafePointer<MainComponent>(this), title, song]
+            {
+                if (sp == nullptr) return;
+                for (const auto& b : Library::loadAll(sp->libraryRoot))
+                    if (b.title == title)
+                        sp->sendBook(b, song);
+                std::cout << "STATUS " << sp->statusText << std::endl;
+            });
+        }
+        if (arg.startsWith("--ui-import-pack="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            const juce::File pack(v.upToFirstOccurrenceOf("|", false, false));
+            const auto mode = v.fromFirstOccurrenceOf("|", false, false);
+            const int policy = mode == "keepnewer" ? 1 : mode == "takeall" ? 2 : 0;
+            juce::Timer::callAfterDelay(400, [sp = juce::Component::SafePointer<MainComponent>(this), pack, policy]
+            {
+                if (sp != nullptr) sp->importPackFileWith(pack, policy);
+            });
+        }
+        if (arg.startsWith("--ui-modal-snapshot="))
+        {
+            const juce::File png(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            juce::Timer::callAfterDelay(2000, [png]
+            {
+                if (auto* modal = juce::Component::getCurrentlyModalComponent())
+                {
+                    const auto image = modal->createComponentSnapshot(modal->getLocalBounds(), true, 1.0f);
+                    png.deleteFile();
+                    if (auto out = png.createOutputStream())
+                        juce::PNGImageFormat().writeImageToStream(image, *out);
+                }
+                else
+                    png.withFileExtension("txt").replaceWithText("NO MODAL");
+                juce::JUCEApplication::quit();
+            });
+        }
+        // --ui-assoc-root=<HKCU\\Software\\scratch\\> --ui-assoc=on|off: the .tdbook association code on a
+        // scratch key (the real HKCU\\Software\\Classes is only ever written from Settings, never in tests).
+        if (arg.startsWith("--ui-assoc-root="))
+        {
+            const auto root = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            if (root.startsWithIgnoreCase("HKEY_CURRENT_USER\\Software\\") && !root.containsIgnoreCase("\\Classes"))
+                assocTestRoot = root;
+        }
+        if (arg.startsWith("--ui-assoc="))
+            setAssociationOn(arg.fromFirstOccurrenceOf("=", false, false) == "on");
+        // --ui-menu-dump=<txt>: the File menu's items (menu-word checks).
+        if (arg.startsWith("--ui-menu-dump="))
+        {
+            const juce::File out(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            juce::Timer::callAfterDelay(400, [sp = juce::Component::SafePointer<MainComponent>(this), out]
+            {
+                if (sp == nullptr) return;
+                juce::String text;
+                const auto menu = sp->getMenuForIndex(0, "File");
+                for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
+                    text << (it.getItem().isSeparator ? juce::String("----") : it.getItem().text + (it.getItem().isEnabled ? "" : "   (disabled)")) << "\n";
+                out.replaceWithText(text);
+            });
+        }
         // --ui-library-move=<dir>: what CHANGE... -> "Move them" does (tests).
         if (arg.startsWith("--ui-library-move="))
         {
@@ -1099,6 +1262,14 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
     }
     if (splash == nullptr)
         openAudioDevice();
+    // --ui-audio-type=<driver type> (tests, not saved): e.g. "Windows Audio" when the saved
+    // interface (ASIO) isn't plugged in, so recording tests still have a running device.
+    for (auto& arg : args)
+        if (arg.startsWith("--ui-audio-type="))
+        {
+            engine.getDeviceManager().setCurrentAudioDeviceType(arg.fromFirstOccurrenceOf("=", false, false).unquoted(), true);
+            inputsChanged({});
+        }
 
     // Opened with a .tdbook (double-click / "Open with"): import it.
     for (auto& arg : args)
@@ -1335,6 +1506,18 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             });
         }
     }
+   #if JUCE_WINDOWS
+    // .tdbook association: if it's on but points at an older copy of TapeDeck (moved / renamed exe),
+    // point it here again. Never in test runs.
+    if (!uiTestMode)
+        if (auto* s = appProperties.getUserSettings(); s != nullptr && s->getBoolValue("tdbookAssociation", false))
+            if (const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile); !FileAssociation::isRegistered(exe))
+                FileAssociation::registerFor(exe);
+   #endif
+   #if JUCE_ANDROID
+    // Started by opening / sharing a .tdbook in another app: import it once we're on screen.
+    juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp != nullptr) sp->checkIncomingFile(); });
+   #endif
    #if ! JUCE_ANDROID
     if (!anyUiFlag && updateChecksOn())
     {
@@ -1353,17 +1536,202 @@ bool MainComponent::updateChecksOn()
 void MainComponent::configureAbout(AboutPanel& panel)
 {
    #if ! JUCE_ANDROID
-    juce::Component::SafePointer<MainComponent> safeThis(this);
-    panel.setUpdateControls(updateChecksOn(),
-        [safeThis](bool on)
-        {
-            if (safeThis != nullptr && !safeThis->uiTestMode)
-                if (auto* s = safeThis->appProperties.getUserSettings())
-                    s->setValue(UpdateCheck::settingKey, on);
-        },
-        [safeThis] { if (safeThis != nullptr) safeThis->checkForUpdates(false); });
+    // The update check moved to Settings > UPDATES; About keeps a link to it.
+    panel.setSettingsLink([sp = juce::Component::SafePointer<MainComponent>(this), p = juce::Component::SafePointer<AboutPanel>(&panel)]
+    {
+        if (p != nullptr)
+            if (auto* dw = p->findParentComponentOfClass<juce::DialogWindow>())
+                dw->exitModalState(0);
+        juce::MessageManager::callAsync([sp] { if (sp != nullptr) sp->settingsClicked(); });
+    });
    #else
     juce::ignoreUnused(panel);
+   #endif
+}
+
+void MainComponent::configureSettings(SettingsPanel::Hooks& h)
+{
+    juce::Component::SafePointer<MainComponent> sp(this);
+    h.getMonitoring = [sp] { return sp != nullptr && sp->engine.isMonitoring(); };
+    h.setMonitoring = [sp](bool on) { if (sp != nullptr) sp->setMonitoring(on); };
+    h.getCountIn = [sp] { return sp != nullptr ? sp->countInCombo.getSelectedId() - 1 : 0; };
+    h.setCountIn = [sp](int i)
+    {
+        if (sp == nullptr) return;
+        sp->countInCombo.setSelectedId(i + 1, juce::dontSendNotification);
+        sp->saveSettings(); // the default for next time too
+    };
+    h.getLibraryText = [sp]
+    {
+        if (sp == nullptr) return juce::String();
+        return sp->library != nullptr ? sp->library->locationText() : sp->libraryRoot.getFullPathName();
+    };
+   #if !(JUCE_ANDROID || JUCE_IOS)
+    h.changeLibrary = [sp] { if (sp != nullptr) sp->changeLibraryFolder(); };
+    h.openLibraryFolder = [sp]
+    {
+        if (sp == nullptr) return;
+        sp->libraryRoot.createDirectory();
+        sp->libraryRoot.startAsProcess();
+    };
+    h.getUpdateChecks = [sp] { return sp != nullptr && sp->updateChecksOn(); };
+    h.setUpdateChecks = [sp](bool on)
+    {
+        if (sp != nullptr && !sp->uiTestMode)
+            if (auto* s = sp->appProperties.getUserSettings())
+            {
+                s->setValue(UpdateCheck::settingKey, on);
+                s->saveIfNeeded();
+            }
+    };
+    h.checkUpdatesNow = [sp] { if (sp != nullptr) sp->checkForUpdates(false); };
+   #endif
+    if (FileAssociation::supported)
+    {
+        h.getAssociation = [sp] { return sp != nullptr && sp->associationOn(); };
+        h.setAssociation = [sp](bool on) { if (sp != nullptr) sp->setAssociationOn(on); };
+    }
+}
+
+bool MainComponent::associationOn()
+{
+    const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    if (assocTestRoot.isNotEmpty())
+        return FileAssociation::isRegistered(exe, assocTestRoot);
+    if (uiTestMode)
+        return testAssociationOn;
+    auto* s = appProperties.getUserSettings();
+    return s != nullptr && s->getBoolValue("tdbookAssociation", false) && FileAssociation::isRegistered(exe);
+}
+
+void MainComponent::setAssociationOn(bool on)
+{
+    const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    if (assocTestRoot.isNotEmpty()) // tests: a scratch key, never the real HKCU\Software\Classes
+    {
+        const bool ok = on ? FileAssociation::registerFor(exe, assocTestRoot) : FileAssociation::unregister(assocTestRoot);
+        std::cout << "ASSOC " << (on ? "on" : "off") << " ok=" << (int) ok << " registered=" << (int) FileAssociation::isRegistered(exe, assocTestRoot) << std::endl;
+        return;
+    }
+    if (uiTestMode) // any other test run: remember it for the page, leave the registry alone
+    {
+        testAssociationOn = on;
+        std::cout << "ASSOC (test mode, registry untouched) " << (on ? "on" : "off") << std::endl;
+        return;
+    }
+    const bool ok = on ? FileAssociation::registerFor(exe) : FileAssociation::unregister();
+    if (auto* s = appProperties.getUserSettings())
+    {
+        s->setValue("tdbookAssociation", on);
+        s->saveIfNeeded();
+    }
+    setStatus(!ok ? juce::String("Couldn't change the .tdbook setting")
+                  : on ? "Double-clicking a .tdbook now opens it in TapeDeck" : ".tdbook files no longer open with TapeDeck");
+}
+
+void MainComponent::openedFromAnotherInstance(const juce::String& commandLine)
+{
+    juce::StringArray tokens;
+    tokens.addTokens(commandLine, true);
+    bool imported = false;
+    for (auto& t : tokens)
+    {
+        const auto path = t.unquoted().trim();
+        if (path.endsWithIgnoreCase(".tdbook") && juce::File::isAbsolutePath(path) && juce::File(path).existsAsFile())
+        {
+            importPackFile(juce::File(path));
+            imported = true;
+        }
+    }
+    if (uiTestMode)
+        std::cout << "ANOTHER_INSTANCE imported=" << (int) imported << " cmd=" << commandLine << std::endl;
+    else if (auto* window = dynamic_cast<juce::DocumentWindow*>(getTopLevelComponent()))
+    {
+        if (window->isMinimised())
+            window->setMinimised(false);
+        window->toFront(true);
+    }
+}
+
+void MainComponent::importFromUrl(const juce::URL& url)
+{
+    // Mobile: the picker / other app may have rotated us - let the rotation settle before prompting.
+    auto importLater = [sp = juce::Component::SafePointer<MainComponent>(this)](juce::File f)
+    {
+        juce::Timer::callAfterDelay(Pixel::touchUi ? 900 : 0, [sp, f] { if (sp != nullptr) sp->importPackFile(f); });
+    };
+    if (url.isLocalFile())
+    {
+        importLater(url.getLocalFile());
+        return;
+    }
+    // Android hands back a content:// URI: copy it somewhere we can unzip it from.
+    const auto temp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("import.tdbook");
+    temp.deleteFile();
+    std::unique_ptr<juce::InputStream> in(url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)));
+    {
+        juce::FileOutputStream out(temp);
+        if (in == nullptr || !out.openedOk() || out.writeFromInputStream(*in, -1) <= 0)
+        {
+            setStatus("Couldn't read that file");
+            return;
+        }
+        out.flush();
+    }
+    importLater(temp);
+}
+
+#if JUCE_ANDROID
+namespace
+{
+    /** The VIEW / SEND intent's file URI (empty if none), and consume the intent so a resume
+        doesn't import it again. */
+    juce::String takeIncomingUri()
+    {
+        auto* env = juce::getEnv();
+        auto activity = juce::getCurrentActivity();
+        if (env == nullptr || activity == nullptr)
+            return {};
+        juce::LocalRef<jclass> activityClass(env->GetObjectClass(activity.get()));
+        const auto getIntent = env->GetMethodID(activityClass.get(), "getIntent", "()Landroid/content/Intent;");
+        juce::LocalRef<jobject> intent(env->CallObjectMethod(activity.get(), getIntent));
+        if (intent == nullptr)
+            return {};
+        juce::LocalRef<jclass> intentClass(env->GetObjectClass(intent.get()));
+        const auto getAction = env->GetMethodID(intentClass.get(), "getAction", "()Ljava/lang/String;");
+        const auto action = juce::juceString((jstring) juce::LocalRef<jobject>(env->CallObjectMethod(intent.get(), getAction)).get());
+        juce::LocalRef<jobject> uri;
+        if (action == "android.intent.action.VIEW")
+            uri = juce::LocalRef<jobject>(env->CallObjectMethod(intent.get(), env->GetMethodID(intentClass.get(), "getData", "()Landroid/net/Uri;")));
+        else if (action == "android.intent.action.SEND")
+            uri = juce::LocalRef<jobject>(env->CallObjectMethod(intent.get(),
+                      env->GetMethodID(intentClass.get(), "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;"),
+                      juce::javaString("android.intent.extra.STREAM").get()));
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        if (uri == nullptr)
+            return {};
+        juce::LocalRef<jclass> uriClass(env->GetObjectClass(uri.get()));
+        const auto toString = env->GetMethodID(uriClass.get(), "toString", "()Ljava/lang/String;");
+        const auto text = juce::juceString((jstring) juce::LocalRef<jobject>(env->CallObjectMethod(uri.get(), toString)).get());
+        // Consume it: a plain Intent in its place.
+        juce::LocalRef<jobject> empty(env->NewObject(intentClass.get(), env->GetMethodID(intentClass.get(), "<init>", "()V")));
+        env->CallVoidMethod(activity.get(), env->GetMethodID(activityClass.get(), "setIntent", "(Landroid/content/Intent;)V"), empty.get());
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        return text;
+    }
+}
+#endif
+
+void MainComponent::checkIncomingFile()
+{
+   #if JUCE_ANDROID
+    const auto uri = takeIncomingUri();
+    if (uri.isEmpty() || uri == lastIncomingUri)
+        return;
+    lastIncomingUri = uri;
+    importFromUrl(juce::URL(uri));
    #endif
 }
 
@@ -1503,6 +1871,8 @@ void MainComponent::refreshRecordingOptions()
 
     const bool idle = !engine.isRecording();
     takesButton.setEnabled(idle);
+    for (auto* b : {&recMinusButton, &recPlusButton, &restMinusButton, &restPlusButton})
+        b->setVisible(takesOn);
     recMinusButton.setEnabled(idle && engine.getTakeRecBars() > 1);
     recPlusButton.setEnabled(idle && engine.getTakeRecBars() < 64);
     restMinusButton.setEnabled(idle && engine.getTakeRestBars() > 0);
@@ -1901,13 +2271,20 @@ bool MainComponent::handleKey(const juce::KeyPress& key)
     {
         showLibrary();
         if (library != nullptr)
-            library->startNewBook(Library::Kind::single);
+            library->startNewBook(); // the kind picked last time, like the + slot
         return true;
     }
 
     if (key == juce::KeyPress('l', juce::ModifierKeys::commandModifier, 0))
     {
         showLibrary();
+        return true;
+    }
+
+    if (key == juce::KeyPress(juce::KeyPress::pageUpKey, juce::ModifierKeys::commandModifier, 0)
+        || key == juce::KeyPress(juce::KeyPress::pageDownKey, juce::ModifierKeys::commandModifier, 0))
+    {
+        switchSong(key.getKeyCode() == juce::KeyPress::pageUpKey ? -1 : 1);
         return true;
     }
 
@@ -2074,6 +2451,7 @@ void MainComponent::useLibraryFolder(const juce::File& folder)
 
 void MainComponent::appCameBack()
 {
+    checkIncomingFile(); // a .tdbook opened from Files / Quick Share while we were running
     if (!engine.isDeviceOpen() || engine.isRecording() || engine.isPlaying())
         return;
     inputsChanged(engine.preferUsbInterface());
@@ -2312,14 +2690,39 @@ void MainComponent::aboutClicked()
 
 void MainComponent::settingsClicked()
 {
+    SettingsPanel::Hooks hooks;
+    configureSettings(hooks);
     if (Pixel::touchUi)
     {
-        showMobileSheet("Settings", std::make_unique<SettingsPanel>(engine));
+        showMobileSheet("Settings", std::make_unique<SettingsPanel>(engine, hooks));
         return;
     }
 
+    // Desktop: the page scrolls inside the dialog (it's taller than a laptop screen with ADVANCED open).
+    struct SettingsPage : public juce::Component
+    {
+        SettingsPanel panel;
+        juce::Viewport viewport;
+        SettingsPage(AudioEngine& e, SettingsPanel::Hooks h) : panel(e, std::move(h))
+        {
+            viewport.setViewedComponent(&panel, false);
+            viewport.setScrollBarsShown(true, false);
+            addAndMakeVisible(viewport);
+            int maxH = 760;
+            if (const auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+                maxH = juce::jmin(maxH, d->userArea.getHeight() - 90);
+            setSize(560, juce::jmax(360, maxH));
+        }
+        ~SettingsPage() override { viewport.setViewedComponent(nullptr, false); }
+        void paint(juce::Graphics& g) override { g.fillAll(Theme::woodDark); }
+        void resized() override
+        {
+            viewport.setBounds(getLocalBounds());
+            panel.setSize(viewport.getMaximumVisibleWidth(), panel.getHeight());
+        }
+    };
     juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned(new SettingsPanel(engine));
+    options.content.setOwned(new SettingsPage(engine, hooks));
     options.dialogTitle = "Settings";
     options.dialogBackgroundColour = Theme::woodDark;
     options.escapeKeyTriggersCloseButton = true;
@@ -2431,7 +2834,11 @@ void MainComponent::timerCallback()
 
     // Status bar (armed list, device info) changes rarely - refresh it a few times a second.
     if (++statusRefreshCounter % 10 == 0)
+    {
         repaint(statusBounds);
+        if (Pixel::touchUi)
+            feelButton.repaint(); // tempo / click / count-in summary
+    }
 }
 
 void MainComponent::copyRangeFromTrack(int trackIndex, double fromSeconds, double toSeconds, const juce::String& rangeDescription)
@@ -3125,7 +3532,323 @@ void MainComponent::hideLibrary()
 {
     if (library != nullptr)
         library->setVisible(false);
+    updateTitleDisplay(); // song titles may have been renamed in the library
     grabKeyboardFocus();
+}
+
+bool MainComponent::loadCurrentBook(Library::Book& book) const
+{
+    return currentSongFile != juce::File()
+        && Library::loadBook(currentSongFile.getParentDirectory().getParentDirectory(), book);
+}
+
+int MainComponent::currentSongIndex(const Library::Book& book) const
+{
+    for (int i = 0; i < (int) book.songs.size(); ++i)
+        if (book.songProject(i) == currentSongFile)
+            return i;
+    return -1;
+}
+
+void MainComponent::updateTitleDisplay()
+{
+    Library::Book book;
+    const bool song = loadCurrentBook(book) && currentSongIndex(book) >= 0;
+    if (song)
+    {
+        const auto& title = book.songs[(size_t) currentSongIndex(book)].title;
+        // A single (or a song named like its book) shows just the title, not "NIGHT BUS - NIGHT BUS".
+        const bool justTitle = book.kind == Library::Kind::single || book.songs.size() == 1 || title.equalsIgnoreCase(book.title);
+        songTitleButton.text = (justTitle ? title : book.title + "  -  " + title).toUpperCase();
+        projectNameLabel.setText(songTitleButton.text, juce::dontSendNotification);
+    }
+    songTitleButton.setVisible(song);
+    projectNameLabel.setVisible(!song);
+    resized();
+    repaint();
+}
+
+juce::PopupMenu MainComponent::buildSongMenu(const Library::Book& book, int current) const
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader(book.title.toUpperCase());
+    for (int i = 0; i < (int) book.songs.size(); ++i)
+        menu.addItem(1 + i, juce::String(i + 1) + ".  " + book.songs[(size_t) i].title, true, i == current);
+    menu.addSeparator();
+    juce::PopupMenu::Item prev("Previous song"), next("Next song"), lib("Library");
+    prev.setID(1001).setEnabled(current > 0);
+    next.setID(1002).setEnabled(current >= 0 && current + 1 < (int) book.songs.size());
+    lib.setID(1003);
+    if (!Pixel::touchUi)
+    {
+        prev.shortcutKeyDescription = "Ctrl+PgUp";
+        next.shortcutKeyDescription = "Ctrl+PgDn";
+        lib.shortcutKeyDescription = "Ctrl+L";
+    }
+    menu.addItem(prev);
+    menu.addItem(next);
+    menu.addItem(lib);
+    return menu;
+}
+
+namespace
+{
+    /** Touch: the book's songs as big rows (current one gold); tap one to open it. */
+    struct SongListPanel : public juce::Component
+    {
+        std::function<void(int)> onPick;
+        juce::OwnedArray<juce::TextButton> rows;
+        SongListPanel(const Library::Book& book, int current)
+        {
+            for (int i = 0; i < (int) book.songs.size(); ++i)
+            {
+                auto* b = rows.add(new juce::TextButton(juce::String(i + 1) + ".  " + book.songs[(size_t) i].title.toUpperCase()));
+                if (i == current)
+                {
+                    b->setColour(juce::TextButton::buttonColourId, Theme::goldLight);
+                    b->setColour(juce::TextButton::textColourOffId, Theme::ink);
+                }
+                b->onClick = [this, i] { if (onPick) onPick(i); };
+                addAndMakeVisible(b);
+            }
+            setSize(600, juce::jmax(60, (int) book.songs.size() * 60 + 12));
+        }
+        void resized() override
+        {
+            int y = 6;
+            for (auto* b : rows)
+            {
+                b->setBounds(12, y, getWidth() - 24, 52);
+                y += 60;
+            }
+        }
+    };
+}
+
+namespace
+{
+    /** Touch: the FEEL sheet - tempo, time signature, length, click and count-in with 44 px
+        controls. Every change goes through the deck's own fields / functions (so recordings
+        still ask once before the grid moves under them). */
+    struct FeelPanel : public juce::Component, private juce::Timer
+    {
+        struct Hooks
+        {
+            std::function<double()> tempo;       std::function<void(double)> setTempo;   std::function<void()> tap;
+            std::function<int()> beats, unit;    std::function<void(int, int)> setSig;
+            std::function<int()> length;         std::function<void(int)> setLength;
+            std::function<bool()> click;         std::function<void(bool)> setClick;
+            std::function<int()> countIn;        std::function<void(int)> setCountIn;
+        } h;
+        juce::TextButton tempoMinus{"-"}, tempoPlus{"+"}, tapButton{"TAP"}, lenMinus{"-"}, lenPlus{"+"}, clickToggle;
+        juce::TextEditor tempoField, sigField, lenField;
+        juce::OwnedArray<juce::TextButton> sigChips, countChips;
+        std::vector<std::pair<int, juce::String>> labels; // y, text
+        static constexpr int rowH = 44, gap = 12, labelW = 150;
+
+        explicit FeelPanel(Hooks hooks) : h(std::move(hooks))
+        {
+            auto field = [this](juce::TextEditor& e, const juce::String& allowed, juce::TextInputTarget::VirtualKeyboardType pad, std::function<void()> apply)
+            {
+                e.setJustification(juce::Justification::centred);
+                e.setInputRestrictions(6, allowed);
+                Pixel::numberField(e, Pixel::displayFont(16.0f), pad);
+                e.onReturnKey = [this, apply] { apply(); unfocusAllComponents(); };
+                e.onFocusLost = apply;
+                addAndMakeVisible(e);
+            };
+            field(tempoField, "0123456789.", juce::TextInputTarget::decimalKeyboard, [this] { h.setTempo(tempoField.getText().getDoubleValue()); refresh(true); });
+            field(sigField, "0123456789/", juce::TextInputTarget::phoneNumberKeyboard, [this]
+            {
+                const auto t = juce::StringArray::fromTokens(sigField.getText(), "/", "");
+                h.setSig(t[0].getIntValue(), t.size() > 1 ? t[1].getIntValue() : h.unit());
+                refresh(true);
+            });
+            field(lenField, "0123456789", juce::TextInputTarget::numericKeyboard, [this] { h.setLength(lenField.getText().getIntValue()); refresh(true); });
+            tempoMinus.onClick = [this] { h.setTempo(std::round(h.tempo()) - 1.0); refresh(true); };
+            tempoPlus.onClick = [this] { h.setTempo(std::round(h.tempo()) + 1.0); refresh(true); };
+            tapButton.onClick = [this] { h.tap(); refresh(true); };
+            lenMinus.onClick = [this] { h.setLength(juce::jmax(1, h.length() - 4)); refresh(true); };
+            lenPlus.onClick = [this] { h.setLength(h.length() + 4); refresh(true); };
+            clickToggle.onClick = [this] { h.setClick(!h.click()); refresh(true); };
+            for (auto* b : {&tempoMinus, &tempoPlus, &tapButton, &lenMinus, &lenPlus, &clickToggle})
+                addAndMakeVisible(*b);
+            for (auto s : {"4/4", "3/4", "6/8", "5/4"})
+            {
+                auto* b = sigChips.add(new juce::TextButton(s));
+                b->onClick = [this, s]
+                {
+                    const auto t = juce::StringArray::fromTokens(s, "/", "");
+                    h.setSig(t[0].getIntValue(), t[1].getIntValue());
+                    refresh(true);
+                };
+                addAndMakeVisible(b);
+            }
+            for (int i = 0; i < 3; ++i)
+            {
+                auto* b = countChips.add(new juce::TextButton(i == 0 ? "OFF" : i == 1 ? "1 BAR" : "2 BARS"));
+                b->onClick = [this, i] { h.setCountIn(i); refresh(true); };
+                addAndMakeVisible(b);
+            }
+            setSize(700, 5 * (rowH + gap) + gap + 40);
+            refresh(true);
+            startTimer(400); // values can change behind us (the "recordings" question, the deck)
+        }
+
+        static void gold(juce::TextButton& b, bool on)
+        {
+            b.setColour(juce::TextButton::buttonColourId, on ? Theme::goldLight : Theme::wood);
+            b.setColour(juce::TextButton::textColourOffId, on ? Theme::ink : Theme::textOnWood);
+        }
+
+        void refresh(bool force)
+        {
+            const double t = h.tempo();
+            if (force || !tempoField.hasKeyboardFocus(true))
+                tempoField.setText(juce::String(t, std::abs(t - std::round(t)) < 0.05 ? 0 : 1), juce::dontSendNotification);
+            if (force || !sigField.hasKeyboardFocus(true))
+                sigField.setText(juce::String(h.beats()) + "/" + juce::String(h.unit()), juce::dontSendNotification);
+            if (force || !lenField.hasKeyboardFocus(true))
+                lenField.setText(juce::String(h.length()), juce::dontSendNotification);
+            const auto sig = juce::String(h.beats()) + "/" + juce::String(h.unit());
+            for (auto* b : sigChips)
+                gold(*b, b->getButtonText() == sig);
+            for (int i = 0; i < countChips.size(); ++i)
+                gold(*countChips[i], i == h.countIn());
+            clickToggle.setButtonText(h.click() ? "CLICK ON" : "CLICK OFF");
+            gold(clickToggle, h.click());
+        }
+
+        void timerCallback() override { refresh(false); }
+
+        void paint(juce::Graphics& g) override
+        {
+            g.fillAll(Theme::woodDark);
+            g.setColour(Theme::goldPale);
+            g.setFont(Pixel::uiFont(13.0f));
+            for (auto& [y, text] : labels)
+                g.drawText(text, 16, y, labelW - 8, rowH, juce::Justification::centredLeft, false);
+            g.setColour(Theme::textOnWood.withAlpha(0.7f));
+            g.setFont(Pixel::uiFont(11.0f, false));
+            g.drawText("Songs with recordings ask once before the bars move under them.", 16, getHeight() - 32, getWidth() - 32, 20,
+                       juce::Justification::centredLeft, true);
+        }
+
+        void resized() override
+        {
+            labels.clear();
+            int y = gap;
+            auto row = [&](const juce::String& label)
+            {
+                labels.push_back({y, label});
+                auto r = juce::Rectangle<int>(16 + labelW, y, getWidth() - 32 - labelW, rowH);
+                y += rowH + gap;
+                return r;
+            };
+            auto place = [](juce::Rectangle<int>& r, juce::Component& c, int w) { c.setBounds(r.removeFromLeft(w)); r.removeFromLeft(8); };
+            auto r = row("TEMPO (BPM)");
+            place(r, tempoMinus, 56); place(r, tempoField, 110); place(r, tempoPlus, 56); place(r, tapButton, 96);
+            r = row("TIME");
+            for (auto* b : sigChips) place(r, *b, 72);
+            place(r, sigField, 80);
+            r = row("LENGTH (BARS)");
+            place(r, lenMinus, 56); place(r, lenField, 110); place(r, lenPlus, 56);
+            r = row("CLICK");
+            place(r, clickToggle, 150);
+            r = row("COUNT-IN");
+            for (auto* b : countChips) place(r, *b, 100);
+        }
+    };
+}
+
+void MainComponent::showFeelSheet()
+{
+    juce::Component::SafePointer<MainComponent> sp(this);
+    FeelPanel::Hooks h;
+    h.tempo = [sp] { return sp ? sp->engine.getMusicalTime().tempoBpm : 120.0; };
+    h.setTempo = [sp](double bpm)
+    {
+        if (!sp) return;
+        sp->tempoEditor.setText(juce::String(juce::jlimit(20.0, 400.0, bpm), 1), juce::dontSendNotification);
+        sp->applyMusicalTimeSettings();
+    };
+    h.tap = [sp] { if (sp) sp->tapTempoClicked(); };
+    h.beats = [sp] { return sp ? sp->engine.getMusicalTime().beatsPerMeasure : 4; };
+    h.unit = [sp] { return sp ? sp->engine.getMusicalTime().beatUnit : 4; };
+    h.setSig = [sp](int beats, int unit)
+    {
+        if (!sp) return;
+        sp->timeSigEditor.setText(juce::String(beats) + "/" + juce::String(unit), juce::dontSendNotification);
+        sp->applyMusicalTimeSettings();
+    };
+    h.length = [sp] { return sp ? sp->engine.getMusicalTime().songLengthMeasures : 60; };
+    h.setLength = [sp](int bars)
+    {
+        if (!sp) return;
+        sp->lengthEditor.setText(juce::String(juce::jmax(1, bars)), juce::dontSendNotification);
+        sp->applyMusicalTimeSettings();
+    };
+    h.click = [sp] { return sp && sp->clickButton.getToggleState(); };
+    h.setClick = [sp](bool on)
+    {
+        if (!sp) return;
+        sp->clickButton.setToggleState(on, juce::dontSendNotification);
+        sp->clickToggled();
+    };
+    h.countIn = [sp] { return sp ? sp->countInCombo.getSelectedId() - 1 : 0; };
+    h.setCountIn = [sp](int i) { if (sp) sp->countInCombo.setSelectedId(i + 1, juce::dontSendNotification); };
+    showMobileSheet("Feel", std::make_unique<FeelPanel>(std::move(h)));
+}
+
+void MainComponent::showSongMenu()
+{
+    Library::Book book;
+    if (!loadCurrentBook(book))
+        return;
+    const int current = currentSongIndex(book);
+    juce::Component::SafePointer<MainComponent> sp(this);
+    if (Pixel::touchUi)
+    {
+        auto panel = std::make_unique<SongListPanel>(book, current);
+        panel->onPick = [sp](int i)
+        {
+            juce::MessageManager::callAsync([sp, i] { if (sp) { sp->closeMobileSheet(); sp->openSongOfCurrentBook(i); } });
+        };
+        showMobileSheet(book.title, std::move(panel));
+        return;
+    }
+    buildSongMenu(book, current).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&songTitleButton), [sp, current](int id)
+    {
+        if (sp == nullptr || id == 0) return;
+        if (id == 1001) sp->switchSong(-1);
+        else if (id == 1002) sp->switchSong(1);
+        else if (id == 1003) sp->showLibrary();
+        else if (id - 1 != current) sp->openSongOfCurrentBook(id - 1);
+    });
+}
+
+void MainComponent::switchSong(int delta)
+{
+    Library::Book book;
+    if (!loadCurrentBook(book))
+        return;
+    const int target = currentSongIndex(book) + delta;
+    if (juce::isPositiveAndBelow(target, (int) book.songs.size()))
+        openSongOfCurrentBook(target);
+}
+
+void MainComponent::openSongOfCurrentBook(int index)
+{
+    Library::Book book;
+    if (!loadCurrentBook(book) || !juce::isPositiveAndBelow(index, (int) book.songs.size()))
+        return;
+    // Same as going back to the library: a take in progress stops (and is kept), and the song
+    // saves itself (openLibrarySong saves a changed song before loading the next).
+    if (engine.isRecording())
+        stopClicked();
+    if (engine.isPlaying())
+        engine.stopPlayback();
+    openLibrarySong(book, index);
 }
 
 void MainComponent::saveCurrentSong()
@@ -3228,6 +3951,7 @@ void MainComponent::releaseBookIfOpen(const juce::File& bookFolder)
     markPersisted();
     if (library != nullptr)
         library->setCanGoBack(false);
+    updateTitleDisplay();
 }
 
 void MainComponent::openLibrarySong(const Library::Book& book, int songIndex)
@@ -3268,12 +3992,11 @@ void MainComponent::openLibrarySong(const Library::Book& book, int songIndex)
     currentSongTitle = song.title;
     tempoUnlocked = false;
     projectName = song.title;
-    projectNameLabel.setText((book.title + "  -  " + song.title).toUpperCase(), juce::dontSendNotification);
     engine.applyPreferredInput(); // IN 1 on a Vocaster is a playback mix: use its mic
     rebuildTrackList();
     refreshMusicalTimeEditors();
     markPersisted();
-    hideLibrary();
+    hideLibrary(); // (updates the title)
     setStatus("Opened " + song.title + " (" + book.title + ")");
     repaint();
 }
@@ -3285,7 +4008,23 @@ void MainComponent::openLooseProject(const juce::File& file)
     currentSongTitle = {};
     recordingsFolder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Recordings");
     loadProjectFile(file);
-    hideLibrary();
+    hideLibrary(); // (updates the title)
+}
+
+juce::File MainComponent::exportsFolder() const
+{
+    return exportsFolderOverride != juce::File() ? exportsFolderOverride
+                                                 : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Exports");
+}
+
+juce::File MainComponent::importStartFolder()
+{
+   #if JUCE_ANDROID
+    const juce::File downloads("/storage/emulated/0/Download");
+   #else
+    const auto downloads = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
+   #endif
+    return downloads.isDirectory() ? downloads : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
 }
 
 void MainComponent::sendBook(const Library::Book& book, int songIndex)
@@ -3293,11 +4032,14 @@ void MainComponent::sendBook(const Library::Book& book, int songIndex)
     if (currentSongFile != juce::File() && currentSongFile.isAChildOf(book.folder) && sessionIsDirty())
         saveCurrentSong();
 
-    const auto exports = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TapeDeck Exports");
+    const auto exports = exportsFolder();
     auto name = book.title;
     if (songIndex >= 0 && songIndex < (int) book.songs.size())
         name += " - " + book.songs[(size_t) songIndex].title;
     const auto dest = exports.getChildFile(juce::File::createLegalFileName(name) + ".tdbook");
+    // A second SEND of the same book replaces the first file - say so, so nothing is a surprise.
+    const bool replacing = dest.existsAsFile();
+    const auto replacedWhen = replacing ? dest.getLastModificationTime().formatted("%d %b %H:%M") : juce::String();
     setStatus("Packing " + name + "...");
 
     // Reload from disk so the pack has the latest titles.
@@ -3311,22 +4053,33 @@ void MainComponent::sendBook(const Library::Book& book, int songIndex)
         return;
     }
     const auto mb = dest.getSize() / (1024.0 * 1024.0);
-    setStatus("Packed " + dest.getFileName() + " (" + juce::String(mb, 1) + " MB)");
+    setStatus((replacing ? "Replaced " + dest.getFileName() + " (the one from " + replacedWhen + ")" : "Packed " + dest.getFileName())
+              + " - " + juce::String(mb, 1) + " MB");
+    if (uiTestMode && exportsFolderOverride != juce::File())
+    {
+        std::cout << "SEND_OK " << dest.getFullPathName() << " replaced=" << (int) replacing << std::endl;
+        return; // tests: no share sheet / Explorer window
+    }
    #if JUCE_ANDROID || JUCE_IOS
     shareBox = juce::ContentSharer::shareFilesScoped({juce::URL(dest)}, [](bool, const juce::String&) {}, this);
    #else
     dest.revealToUser();
     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "Ready to send",
-        dest.getFileName() + " (" + juce::String(mb, 1) + " MB) is in Documents\\TapeDeck Exports.\n\n"
+        dest.getFileName() + " (" + juce::String(mb, 1) + " MB) is in " + exports.getFullPathName() + ".\n"
+        + (replacing ? "It replaced the copy you sent on " + replacedWhen + ".\n" : juce::String()) + "\n"
         "Copy it to your phone (USB, Quick Share, Drive...) and open it with IMPORT in TapeDeck's library.");
    #endif
 }
 
 void MainComponent::importPackClicked()
 {
-    chooser = std::make_unique<juce::FileChooser>("Import a TapeDeck book",
-                                                  juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-                                                  Pixel::touchUi ? "*" : "*.tdbook");
+   #if JUCE_ANDROID
+    // Android's picker filters by MIME type: .tdbook files arrive as octet-stream (or zip), so this
+    // hides photos and audio without hiding the book.
+    juce::FileChooser::registerCustomMimeTypeForFileExtension("application/octet-stream", "tdbook");
+    juce::FileChooser::registerCustomMimeTypeForFileExtension("application/zip", "tdbook");
+   #endif
+    chooser = std::make_unique<juce::FileChooser>("Import a TapeDeck book", importStartFolder(), "*.tdbook");
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                          [sp = juce::Component::SafePointer<MainComponent>(this)](const juce::FileChooser& fc)
     {
@@ -3335,32 +4088,52 @@ void MainComponent::importPackClicked()
         const auto url = fc.getURLResult();
         if (url.isEmpty())
             return;
-        // Mobile: the picker is portrait - let the rotation back settle before prompting.
-        auto importLater = [sp](juce::File f)
-        {
-            juce::Timer::callAfterDelay(Pixel::touchUi ? 900 : 0, [sp, f] { if (sp != nullptr) sp->importPackFile(f); });
-        };
-        if (url.isLocalFile())
-        {
-            importLater(url.getLocalFile());
-            return;
-        }
-        // Android hands back a content:// URI: copy it somewhere we can unzip it from.
-        const auto temp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("import.tdbook");
-        temp.deleteFile();
-        std::unique_ptr<juce::InputStream> in(url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)));
-        juce::FileOutputStream out(temp);
-        if (in == nullptr || !out.openedOk() || out.writeFromInputStream(*in, -1) <= 0)
-        {
-            sp->setStatus("Couldn't read that file");
-            return;
-        }
-        out.flush();
-        importLater(temp);
+        sp->importFromUrl(url);
     });
 }
 
 void MainComponent::importPackFile(const juce::File& packFile)
+{
+    importPackFileWith(packFile, 0);
+}
+
+namespace
+{
+    /** In the "Update <book>?" prompt: one KEEP MINE tick per song that's newer on this shelf. */
+    struct KeepChoices : public juce::Component
+    {
+        juce::OwnedArray<juce::ToggleButton> ticks;
+        juce::StringArray ids;
+        KeepChoices(const juce::StringArray& songIds, const juce::StringArray& titles) : ids(songIds)
+        {
+            for (auto& t : titles)
+            {
+                auto* b = ticks.add(new juce::ToggleButton("Keep mine: " + t));
+                b->setToggleState(true, juce::dontSendNotification); // the newer copy wins unless you say otherwise
+                b->setColour(juce::ToggleButton::textColourId, Theme::ink);
+                b->setColour(juce::ToggleButton::tickColourId, Theme::ink);
+                addAndMakeVisible(b);
+            }
+            setSize(420, rowH() * ticks.size() + 4);
+        }
+        static int rowH() { return Pixel::touchUi ? 48 : 28; }
+        void resized() override
+        {
+            int y = 2;
+            for (auto* b : ticks) { b->setBounds(0, y, getWidth(), rowH() - 4); y += rowH(); }
+        }
+        juce::StringArray kept() const
+        {
+            juce::StringArray out;
+            for (int i = 0; i < ticks.size(); ++i)
+                if (ticks[i]->getToggleState())
+                    out.add(ids[i]);
+            return out;
+        }
+    };
+}
+
+void MainComponent::importPackFileWith(const juce::File& packFile, int keepPolicy)
 {
     showLibrary();
     auto info = Library::inspect(packFile, libraryRoot);
@@ -3370,14 +4143,14 @@ void MainComponent::importPackFile(const juce::File& packFile)
         return;
     }
 
-    auto doImport = [sp = juce::Component::SafePointer<MainComponent>(this), packFile, info]
+    auto doImport = [sp = juce::Component::SafePointer<MainComponent>(this), packFile, info](juce::StringArray keep)
     {
         if (sp == nullptr)
             return;
         if (info.existingFolder.isDirectory())
             sp->releaseBookIfOpen(info.existingFolder);
         juce::File placed;
-        const auto error = Library::importPack(packFile, sp->libraryRoot, &placed);
+        const auto error = Library::importPack(packFile, sp->libraryRoot, &placed, keep);
         if (error.isNotEmpty())
         {
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "Import failed", error);
@@ -3385,29 +4158,51 @@ void MainComponent::importPackFile(const juce::File& packFile)
         }
         if (sp->library != nullptr)
             sp->library->reload(info.book.id);
-        sp->setStatus((info.existingFolder.isDirectory() ? "Updated " : "Added ") + info.book.title);
+        sp->setStatus((info.existingFolder.isDirectory() ? "Updated " : "Added ") + info.book.title
+                      + (keep.isEmpty() ? juce::String() : " - kept your " + juce::String(keep.size()) + (keep.size() == 1 ? " newer song" : " newer songs")));
+        if (sp->uiTestMode)
+            std::cout << "IMPORT_OK " << info.book.title << " kept=" << keep.size() << std::endl;
     };
 
     if (!info.existingFolder.isDirectory())
     {
-        doImport();
+        doImport({});
+        return;
+    }
+    if (keepPolicy != 0)
+    {
+        doImport(keepPolicy == 1 ? info.newerSongIds : juce::StringArray());
         return;
     }
 
     auto message = "\"" + info.book.title + "\" is already on your shelf.\n\nThe " + juce::String((int) info.book.songs.size())
                  + (info.book.songs.size() == 1 ? " song" : " songs") + " in the file replace the same songs here; other songs are kept. "
                  "A backup of the book is made first.";
+    std::shared_ptr<KeepChoices> choices;
     if (info.newerHere > 0)
-        message += "\n\nCareful: " + juce::String(info.newerHere) + (info.newerHere == 1 ? " song here was" : " songs here were")
-                 + " changed more recently than the file.";
+    {
+        message += "\n\n" + juce::String(info.newerHere) + (info.newerHere == 1 ? " song here was" : " songs here were")
+                 + " changed more recently than the file. Ticked = keep the copy here; untick to take the file's.";
+        choices = std::make_shared<KeepChoices>(info.newerSongIds, info.newerSongTitles);
+    }
     auto* alert = new juce::AlertWindow("Update " + info.book.title + "?", message, juce::MessageBoxIconType::NoIcon);
+    if (choices != nullptr)
+        alert->addCustomComponent(choices.get());
     alert->addButton("Update", 1, juce::KeyPress(juce::KeyPress::returnKey));
     alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    alert->enterModalState(true, juce::ModalCallbackFunction::create([alert, doImport](int result)
+    if (uiTestMode) // tests: inside the (off-screen) window, never a dialog on the desktop
+    {
+        addAndMakeVisible(alert);
+        alert->setCentrePosition(getLocalBounds().getCentre());
+    }
+    alert->enterModalState(!uiTestMode, juce::ModalCallbackFunction::create([alert, doImport, choices](int result)
     {
         std::unique_ptr<juce::AlertWindow> owned(alert);
+        const auto keep = choices != nullptr ? choices->kept() : juce::StringArray();
+        if (choices != nullptr)
+            owned->removeCustomComponent(0);
         if (result == 1)
-            doImport();
+            doImport(keep);
     }));
 }
 
@@ -3423,12 +4218,23 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
     if (topLevelMenuIndex == 0)
     {
         menu.addItem(6, "Library   (Ctrl+L)");
-        menu.addItem(1, "New Single...   (Ctrl+N)");
+        if (currentSongFile != juce::File())
+        {
+            Library::Book book;
+            const bool ok = loadCurrentBook(book);
+            const int i = ok ? currentSongIndex(book) : -1;
+            if (Pixel::touchUi)
+                menu.addItem(16, "Songs in this book...", ok);
+            menu.addItem(14, "Previous Song   (Ctrl+PgUp)", i > 0);
+            menu.addItem(15, "Next Song   (Ctrl+PgDn)", i >= 0 && i + 1 < (int) book.songs.size());
+        }
+        menu.addItem(1, "New Book...   (Ctrl+N)");
         menu.addItem(2, currentSongFile != juce::File() ? "Save Song   (Ctrl+S)" : "Save Project...   (Ctrl+S)");
        #if !(JUCE_ANDROID || JUCE_IOS)
         menu.addItem(3, "Open Project File...   (Ctrl+O)");
        #endif
         menu.addItem(7, "Import Book (.tdbook)...");
+        menu.addItem(17, "Send Book...", currentSongFile != juce::File());
         menu.addSeparator();
         menu.addItem(4, "Export Mixdown...   (Ctrl+E)");
        #if !(JUCE_ANDROID || JUCE_IOS)
@@ -3490,8 +4296,12 @@ void MainComponent::menuItemSelected(int menuItemID, int)
 
     switch (menuItemID)
     {
-        case 1: showLibrary(); if (library != nullptr) library->startNewBook(Library::Kind::single); break;
+        case 1: showLibrary(); if (library != nullptr) library->startNewBook(); break;
+        case 17: { Library::Book book; if (loadCurrentBook(book)) sendBook(book, -1); break; }
         case 6: showLibrary(); break;
+        case 14: switchSong(-1); break;
+        case 15: switchSong(1); break;
+        case 16: showSongMenu(); break;
         case 7: importPackClicked(); break;
         case 2: saveClicked(); break;
         case 3: loadClicked(); break;

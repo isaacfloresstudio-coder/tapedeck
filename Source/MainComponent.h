@@ -15,6 +15,8 @@
 #include "SplashComponent.h"
 #include "UpdateCheck.h"
 #include "AboutPanel.h"
+#include "SettingsPanel.h"
+#include "FileAssociation.h"
 #include "LyricsSheet.h"
 #include <vector>
 
@@ -64,6 +66,10 @@ public:
     void showLibrary();
     /** Imports a .tdbook (asks before updating a book that's already on the shelf). */
     void importPackFile(const juce::File& packFile);
+
+    /** Single instance (Main.cpp): TapeDeck was started again, e.g. by double-clicking a .tdbook.
+        A .tdbook on that command line is imported here; otherwise this window comes to the front. */
+    void openedFromAnotherInstance(const juce::String& commandLine);
 
 private:
     void addTrackClicked();
@@ -148,6 +154,92 @@ private:
     PixelIconButton stopButton{"Stop", {"######", "######", "######", "######", "######", "######"}, Theme::textOnWood};
     PixelIconButton recordButton{"Record", {"  kkkk  ", " k####k ", "k#ww###k", "k#ww###k", "k######k", "k######k", " k####k ", "  kkkk  "}, Theme::recHot};
 
+    // The cassette logo (desktop): click it for the library. Below 1200 px wide the TAPE DECK
+    // wordmark beside it is dropped so the LCD keeps its room.
+    struct LogoButton : public juce::Button
+    {
+        LogoButton() : juce::Button("Library") { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
+        void paintButton(juce::Graphics& g, bool over, bool down) override
+        {
+            // Same 32x20 drawing as the mockup / app icon, at 2x; lit when hovered, pressed in when down.
+            const int s2 = 2, ly = down ? 2 : 0;
+            auto px = [&](int x, int y, int w, int h, juce::Colour c) { g.setColour(c); g.fillRect(x * s2, ly + y * s2, w * s2, h * s2); };
+            px(0, 0, 32, 20, Theme::ink);
+            px(1, 1, 30, 18, over ? Theme::goldLight : Theme::gold);
+            px(1, 1, 30, 2, Theme::goldLight);
+            px(4, 5, 24, 8, Theme::ink);
+            px(5, 6, 22, 6, Theme::hud);
+            px(7, 7, 4, 4, Theme::paperLight);  px(8, 8, 2, 2, Theme::ink);
+            px(21, 7, 4, 4, Theme::paperLight); px(22, 8, 2, 2, Theme::ink);
+            px(12, 8, 8, 2, Theme::inkMuted);
+            px(8, 15, 16, 4, Theme::wood);
+            px(9, 16, 2, 2, Theme::ink);        px(21, 16, 2, 2, Theme::ink);
+        }
+    };
+    LogoButton logoButton;
+    bool showWordmark = true;
+
+    // The open song's title (menu bar right end; touch: above the transport). For a library song
+    // it's a drop-down of the book's songs (current one ticked); a loose session shows the
+    // editable projectNameLabel instead.
+    struct SongTitleButton : public juce::Button
+    {
+        juce::String text;
+        bool leftAligned = false;
+        SongTitleButton() : juce::Button("Songs") { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
+        static juce::Font font() { return Pixel::uiFont(Pixel::touchUi ? 13.0f : 11.0f); }
+        int idealWidth() const { return juce::GlyphArrangement::getStringWidthInt(font(), text) + 22; }
+        void paintButton(juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds();
+            const int w = juce::jmin(r.getWidth(), idealWidth());
+            auto t = leftAligned ? r.removeFromLeft(w) : r.removeFromRight(w);
+            const auto c = over || down ? Theme::goldLight : Theme::textOnWood;
+            auto arrow = t.removeFromRight(14);
+            g.setColour(c);
+            g.setFont(font());
+            g.drawText(text, t, juce::Justification::centredLeft, true);
+            // 7x4 pixel down-arrow
+            const int ax = arrow.getX() + 4, ay = arrow.getCentreY() - 2;
+            for (int i = 0; i < 4; ++i)
+                g.fillRect(ax + i, ay + i, 7 - 2 * i, 1);
+        }
+    };
+    SongTitleButton songTitleButton;
+    void updateTitleDisplay();
+    bool loadCurrentBook(Library::Book& book) const;  // the open song's book (false = loose session)
+    int currentSongIndex(const Library::Book& book) const;
+    void showSongMenu();
+    void switchSong(int delta);                      // Ctrl+PgUp / Ctrl+PgDn
+    void openSongOfCurrentBook(int index);
+    juce::PopupMenu buildSongMenu(const Library::Book& book, int current) const;
+
+    // Touch: tempo, time signature, length, click and count-in fold into one FEEL button that
+    // opens a sheet with finger-sized controls (the small deck fields stay as the model, hidden).
+    struct FeelButton : public juce::Button
+    {
+        std::function<juce::StringArray()> getLines; // {value, detail}
+        FeelButton() : juce::Button("Feel") {}
+        void paintButton(juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds();
+            Pixel::frame(g, r, down ? Theme::woodSelected : over ? Theme::bevelLight(Theme::wood) : Theme::wood, !down);
+            auto in = r.reduced(10, 7).translated(0, down ? 2 : 0);
+            const auto lines = getLines ? getLines() : juce::StringArray();
+            g.setColour(Theme::goldPale);
+            g.setFont(Pixel::uiFont(10.0f));
+            g.drawText("FEEL", in.removeFromTop(14), juce::Justification::centredLeft, false);
+            g.setColour(Theme::goldLight);
+            g.setFont(Pixel::displayFont(16.0f));
+            g.drawFittedText(lines[0], in.removeFromTop(30), juce::Justification::centredLeft, 1, 0.5f);
+            g.setColour(Theme::textOnWood);
+            g.setFont(Pixel::uiFont(10.0f));
+            g.drawFittedText(lines[1], in, juce::Justification::centredLeft, 1, 0.7f);
+        }
+    };
+    FeelButton feelButton;
+    void showFeelSheet();
+
     juce::Label tempoLabel{"", "TEMPO"};
     juce::TextEditor tempoEditor;
     juce::TextButton tapTempoButton{"Tap"};
@@ -189,6 +281,17 @@ private:
     void showUpdateNotice(const juce::String& latest, const juce::String& url);
     bool updateChecksOn();
     void configureAbout(AboutPanel& panel);
+    void configureSettings(SettingsPanel::Hooks& hooks);
+    // .tdbook association (Windows, Settings > LIBRARY). Tests: --ui-assoc-root=<scratch key>
+    // --ui-assoc=on|off; in any other test run the registry is never touched.
+    juce::String assocTestRoot;
+    bool testAssociationOn = false;
+    bool associationOn();
+    void setAssociationOn(bool on);
+    // Android: a .tdbook opened / shared from another app (VIEW / SEND intent).
+    void checkIncomingFile();
+    juce::String lastIncomingUri;
+    void importFromUrl(const juce::URL& url);
     std::unique_ptr<juce::XmlElement> savedDeviceState; // from settings; opened by openAudioDevice
     void openAudioDevice();
     // Library location (shown in the library footer; desktop can move it).
@@ -201,7 +304,12 @@ private:
     void openLibrarySong(const Library::Book& book, int songIndex);
     void openLooseProject(const juce::File& file);
     void sendBook(const Library::Book& book, int songIndex);
+    juce::File exportsFolderOverride; // --ui-exports-root (tests never write the real Exports folder)
+    juce::File exportsFolder() const;
+    static juce::File importStartFolder(); // Downloads when it exists (Quick Share, browsers, mail), else Documents
     void importPackClicked();
+    /** keepPolicy (tests): 0 = ask, 1 = keep newer songs here, 2 = take every song from the file. */
+    void importPackFileWith(const juce::File& packFile, int keepPolicy);
     void releaseBookIfOpen(const juce::File& bookFolder);
     void saveCurrentSong();
     // Tempo / time changes on a song with recordings ask once ("they won't stretch").
@@ -294,9 +402,12 @@ private:
             g.setColour(Theme::goldLight);
             g.setFont(Pixel::displayFont(8.0f));
             g.drawText("TRACKS", 10, 0, 100, TimelineComponent::rulerHeight - Pixel::line, juce::Justification::centredLeft, false);
-            g.setColour(Theme::goldPale);
-            g.setFont(Pixel::uiFont(9.0f));
-            g.drawText("ZOOM", getWidth() - (Pixel::touchUi ? 126 : 106), 0, 40, TimelineComponent::rulerHeight - Pixel::line, juce::Justification::centredRight, false);
+            if (!Pixel::touchUi) // touch: ZOOM - / + are in the drawer bar
+            {
+                g.setColour(Theme::goldPale);
+                g.setFont(Pixel::uiFont(9.0f));
+                g.drawText("ZOOM", getWidth() - 106, 0, 40, TimelineComponent::rulerHeight - Pixel::line, juce::Justification::centredRight, false);
+            }
         }
     };
 
@@ -340,7 +451,7 @@ private:
 
     static constexpr int menuBarHeight = Pixel::touchUi ? 0 : 24; // touch: MENU button + sheet instead
     static constexpr int deckHeight = 96;
-    static constexpr int drawerBarHeight = Pixel::touchUi ? 40 : 32;
+    static constexpr int drawerBarHeight = Pixel::touchUi ? 52 : 32; // touch: 44 px buttons
     static constexpr int statusBarHeight = 24;
     static constexpr int headerWidth = 288;
     static constexpr int mixerDrawerHeight = MixerChannelComponent::preferredHeight + 22;

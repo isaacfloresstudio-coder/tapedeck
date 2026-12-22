@@ -14,8 +14,10 @@ namespace Pixel
 {
     constexpr int line = 2; // outline / bevel thickness, logical px
 
-    /** Phones/tablets: no menu bar, bigger touch targets, no keyboard hints. */
-   #if JUCE_ANDROID || JUCE_IOS
+    /** Phones/tablets: no menu bar, bigger touch targets, no keyboard hints.
+        TAPEDECK_TOUCH_PREVIEW (CMake option) builds the touch layout on the desktop, so the phone
+        layout can be checked with --ui-size + --ui-snapshot without a device. */
+   #if JUCE_ANDROID || JUCE_IOS || TAPEDECK_TOUCH_PREVIEW
     constexpr bool touchUi = true;
    #else
     constexpr bool touchUi = false;

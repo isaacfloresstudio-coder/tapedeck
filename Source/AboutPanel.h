@@ -28,29 +28,18 @@ public:
         text.setText(resource("LICENSE.txt") + "\n\n" + resource("THIRD_PARTY_NOTICES.txt"), false);
         addAndMakeVisible(text);
 
-        autoCheck.setButtonText("Check for updates when TapeDeck starts");
-        autoCheck.setColour(juce::ToggleButton::textColourId, Theme::textOnWood);
-        autoCheck.setColour(juce::ToggleButton::tickColourId, Theme::goldLight);
-        autoCheck.onClick = [this] { if (setAutoCheck) setAutoCheck(autoCheck.getToggleState()); };
-        checkNow.onClick = [this] { if (checkUpdatesNow) checkUpdatesNow(); };
-        updateNote.setText("Asks GitHub for the latest version number. Nothing else is sent.", juce::dontSendNotification);
-        updateNote.setFont(Pixel::uiFont(12.0f, false));
-        updateNote.setColour(juce::Label::textColourId, Theme::textOnWood.withAlpha(0.75f));
-        addChildComponent(autoCheck);
-        addChildComponent(checkNow);
-        addChildComponent(updateNote);
+        settingsLink.setTooltip("The opt-in update check lives in Settings > UPDATES");
+        settingsLink.onClick = [this] { if (openSettings) openSettings(); };
+        addChildComponent(settingsLink);
         setSize(640, 560);
     }
 
-    /** Show the update controls (desktop builds). */
-    void setUpdateControls(bool checkAtStart, std::function<void(bool)> onAutoChange, std::function<void()> onCheckNow)
+    /** Desktop: a link to Settings > UPDATES (the update check moved there). */
+    void setSettingsLink(std::function<void()> onOpenSettings)
     {
-        setAutoCheck = std::move(onAutoChange);
-        checkUpdatesNow = std::move(onCheckNow);
-        autoCheck.setToggleState(checkAtStart, juce::dontSendNotification);
-        for (auto* c : std::initializer_list<juce::Component*>{&autoCheck, &checkNow, &updateNote})
-            c->setVisible(true);
-        setSize(640, 560 + updateRowsHeight);
+        openSettings = std::move(onOpenSettings);
+        settingsLink.setVisible(true);
+        setSize(640, 560 + linkRowHeight);
         resized();
     }
 
@@ -79,27 +68,20 @@ public:
     {
         auto area = getLocalBounds().reduced(20);
         area.removeFromTop(headerHeight + 8);
-        if (autoCheck.isVisible())
+        if (settingsLink.isVisible())
         {
-            auto rows = area.removeFromBottom(updateRowsHeight - 12);
+            settingsLink.setBounds(area.removeFromBottom(30).removeFromLeft(300));
             area.removeFromBottom(12);
-            auto top = rows.removeFromTop(30);
-            checkNow.setBounds(top.removeFromRight(120));
-            autoCheck.setBounds(top);
-            updateNote.setBounds(rows.removeFromTop(20));
         }
         text.setBounds(area);
     }
 
 private:
     static constexpr int headerHeight = 80;
-    static constexpr int updateRowsHeight = 64;
+    static constexpr int linkRowHeight = 42;
     juce::TextEditor text;
-    juce::ToggleButton autoCheck;
-    juce::TextButton checkNow{"Check now"};
-    juce::Label updateNote;
-    std::function<void(bool)> setAutoCheck;
-    std::function<void()> checkUpdatesNow;
+    juce::TextButton settingsLink{"UPDATE CHECK: SETTINGS..."};
+    std::function<void()> openSettings;
 
     static juce::String resource(const char* name)
     {

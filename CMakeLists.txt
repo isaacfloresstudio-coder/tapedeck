@@ -71,6 +71,13 @@ target_compile_definitions(TapeDeck
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:TapeDeck,JUCE_VERSION>"
 )
 
+# Dev only: the phone (touch) layout in a desktop build, for --ui-size + --ui-snapshot checks.
+# Use its own build folder:  cmake -S . -B build/touch -DTAPEDECK_TOUCH_PREVIEW=ON
+option(TAPEDECK_TOUCH_PREVIEW "Desktop build with the phone (touch) layout - for layout checks only" OFF)
+if(TAPEDECK_TOUCH_PREVIEW)
+    target_compile_definitions(TapeDeck PRIVATE TAPEDECK_TOUCH_PREVIEW=1)
+endif()
+
 # ASIO (Windows): needs Steinberg's ASIO SDK (dual-licensed; TapeDeck, being AGPLv3, uses its GPLv3
 # option). It isn't committed here: download it from https://www.steinberg.net/developers/. Point TAPEDECK_ASIO_SDK at an unpacked SDK folder (the one
 # holding common/iasiodrv.h); when it isn't there, TapeDeck builds without ASIO as before.

@@ -31,6 +31,26 @@ public:
         mainWindow = nullptr;
     }
 
+    // One TapeDeck at a time (two would fight over the audio device and the same song files).
+    // Starting it again - e.g. double-clicking a .tdbook - hands the command line to the running
+    // window (anotherInstanceStarted) instead. Test runs (--ui-* flags) stay independent so they
+    // never reach a TapeDeck someone is using, unless they ask for it with --ui-single-instance.
+    bool moreThanOneInstanceAllowed() override
+    {
+        const auto args = getCommandLineParameterArray();
+        bool testRun = false;
+        for (auto& arg : args)
+            testRun = testRun || arg.startsWith("--ui-");
+        return testRun && !args.contains("--ui-single-instance");
+    }
+
+    void anotherInstanceStarted(const juce::String& commandLine) override
+    {
+        if (mainWindow != nullptr)
+            if (auto* content = dynamic_cast<MainComponent*>(mainWindow->getContentComponent()))
+                content->openedFromAnotherInstance(commandLine);
+    }
+
     // Android/iOS: the app left the screen (home, app switch, call). The OS may kill it later
     // without running destructors, so write the autosave now.
     void suspended() override
@@ -133,6 +153,25 @@ private:
             centreWithSize(getWidth(), getHeight());
             setResizable(true, true);
             setResizeLimits(1100, 640, 10000, 10000);
+           #endif
+
+           #if !(JUCE_ANDROID || JUCE_IOS)
+            // Layout checks: --ui-size=<w>x<h> (the content size, may be below the normal minimum,
+            // e.g. a 1200x540 phone), --ui-offscreen (out of sight; --ui-snapshot still renders it).
+            for (auto& arg : juce::JUCEApplication::getCommandLineParameterArray())
+                if (arg.startsWith("--ui-size="))
+                {
+                    const auto v = arg.fromFirstOccurrenceOf("=", false, false);
+                    const int w = v.upToFirstOccurrenceOf("x", false, true).getIntValue();
+                    const int h = v.fromFirstOccurrenceOf("x", false, true).getIntValue();
+                    if (w >= 320 && h >= 320)
+                    {
+                        setResizeLimits(320, 320, 10000, 10000);
+                        setContentComponentSize(w, h);
+                    }
+                }
+            if (juce::JUCEApplication::getCommandLineParameterArray().contains("--ui-offscreen"))
+                setTopLeftPosition(-12000, -12000); // not -32000: Windows treats that as minimised
            #endif
 
             content->applyUiFlags(juce::JUCEApplication::getCommandLineParameterArray());

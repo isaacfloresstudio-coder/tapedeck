@@ -42,7 +42,7 @@ multitrack recording rather than full arrangement/production work.
   compression never means quieter), pan (L16..C..R16), and a reverb send. The
   master has an always-on safety limiter (-0.3 dBFS ceiling, transparent below
   it), so playback and exports never clip. Global reverb character (room size/damping)
-  is set once in Settings and shared by every channel; each channel keeps its
+  is set once in Settings (ADVANCED) and shared by every channel; each channel keeps its
   own wet/dry mix. All parameter changes are ramped (block-rate
   `SmoothedValue`, or `dsp::Gain`'s own ramp for the fader) so knob turns
   don't click, and the EQ coefficient recomputation is allocation-free on the
@@ -109,9 +109,10 @@ The **marker** (dark-gold flag on the ruler) is where playback starts. It stays 
 
 TapeDeck opens on a bookshelf of your releases. A thin book is a **single** (1 song), a medium one an **EP** (2-6 songs), a thick one an **LP** (7-20 songs), each in a track colour with its title on the spine.
 
-- **New book: click the dashed + after the last book** (or Ctrl+N / File > New) - one-screen quick setup: KIND (SINGLE / EP / LP, remembers your last pick), title, number of songs, tempo (type or TAP), meter (4/4, 3/4, 6/8, 5/4) and colour. A single opens straight in the deck. The shelf, card and footer match InkWell's shelf.
-- **Tap a book** to see its songs; tap a song to open it in the deck. Long-press (right-click on desktop) a song to rename, send or remove it. **OPEN**, **+ SONG**, **RENAME**, **DELETE** act on the book (deleting moves it to a backup).
-- **Open a book fast:** **OPEN**, **Enter**, or **double-click** the book opens its first song (a single opens straight away). Keys **1-9** open that song of the selected book; **Left/Right** pick the previous/next book; **F2** renames; **Delete** deletes (asks first). Right-click (long-press) a book for the same actions plus Send.
+- **New book: click the dashed + after the last book** (or Ctrl+N / File > New Book) - one-screen quick setup: KIND (SINGLE / EP / LP, remembers your last pick), title, number of songs, tempo (type or TAP), meter (4/4, 3/4, 6/8, 5/4) and colour. A single opens straight in the deck. The shelf, card and footer match InkWell's shelf.
+- **Tap a book** to see its songs; tap a song to open it in the deck. Long-press (right-click on desktop) a song to rename, send or remove it. The book's card has **OPEN** (gold), **EDIT**, **+ SONG** and, set apart in red, **DELETE** (deleting moves it to a backup).
+- **EDIT** (or **F2**) opens **EDIT BOOK**: the title and the colour. Song folders never move when the title changes. Deleting is only on the card, the Delete key and the right-click menu, never inside EDIT BOOK.
+- **Open a book fast:** **OPEN**, **Enter**, or **double-click** the book opens its first song (a single opens straight away). Keys **1-9** open that song of the selected book; **Left/Right** pick the previous/next book; **F2** edits; **Delete** deletes (asks first). Right-click (long-press) a book for the same actions plus Send.
 - Songs in the library **save themselves** when you go back to the library, open another song, or the app goes to the background (phone). **File > Library** (Ctrl+L) or the phone's Back gesture returns to the shelf; **< BACK TO <song>** returns to the open song.
 - Projects saved before the library existed show as the grey **OLDER** book and open as before.
 
@@ -119,9 +120,13 @@ On disk: `Documents/TapeDeck Library/<Book>/book.json` plus `Song 01/song.dawpro
 
 ### Moving work between phone and PC
 
-- **SEND** (top bar, next to IMPORT) packs the selected book (or, from a song's long-press menu, one song) into a single `.tdbook` file in `Documents/TapeDeck Exports`, containing the projects plus only the audio they use. On a phone it opens the share sheet (Quick Share, Drive, email...); on Windows it opens the folder.
-- **IMPORT** (library top bar, or File > Import Book) adds the book to the shelf. You can also start TapeDeck with a `.tdbook` path (e.g. "Open with > TapeDeck.exe").
-- Importing a book that is **already on the shelf** asks first, then updates it: songs in the file replace the same songs, songs only on this device are kept, and the old book is backed up to `TapeDeck Library/.backups`. It warns if songs on this device are newer than the file.
+- **SEND** (top bar, next to IMPORT; in the deck: File > Send Book) packs the selected book (or, from a song's long-press menu, one song) into a single `.tdbook` file in `Documents/TapeDeck Exports`, containing the projects plus only the audio they use. On a phone it opens the share sheet (Quick Share, Drive, email...); on Windows it opens the folder. Sending the same book again replaces the old file, and TapeDeck says so ("Replaced Night Drive.tdbook (the one from 22 Dec 10:18)").
+- **IMPORT** (library top bar, or File > Import Book) adds the book to the shelf. The file picker opens in **Downloads** (where Quick Share, browsers and email put files), or Documents if there's no Downloads folder; on Android it only lists book-like files.
+- **Open a .tdbook directly:**
+  - **Windows:** turn on Settings > LIBRARY > **Open .tdbook files with TapeDeck** once; then double-clicking a `.tdbook` imports it. It's per user (no installer, no admin rights) and off until you turn it on; turning it off removes it again.
+  - **Android:** tap a `.tdbook` in Files / Downloads / Quick Share and pick TapeDeck, or share it to TapeDeck from another app.
+  - Only one TapeDeck runs at a time: opening a `.tdbook` (or starting TapeDeck again) while it's open brings the running window forward and imports the book there.
+- Importing a book that is **already on the shelf** asks first, then updates it: songs in the file replace the same songs, songs only on this device are kept, and the old book is backed up to `TapeDeck Library/.backups` (the last 5 backups per book are kept). If songs on this device are **newer than the file**, each one gets a **Keep mine** tick (on by default); untick a song to take the file's copy instead.
 
 ## Where your work is saved
 
@@ -149,6 +154,25 @@ Both are drawn at whole-number scales, nearest-neighbour: the book at 4x and the
 
 Android's own launch screen (before the app starts) is the icon on dark wood (`android/res`).
 
+## The deck bar and switching songs
+
+- **The cassette logo** (top left) goes back to the library, like Ctrl+L.
+- **The song title** (right end of the menu bar; above the transport on a phone) is a drop-down of the book's songs, the current one ticked: pick one to switch. **Ctrl+PgUp / Ctrl+PgDn** (or File > Previous / Next Song) step through the book. The song you leave saves itself, the same as going back to the library. A single shows just its title.
+- On windows narrower than 1200 px the TAPE DECK lettering steps aside so the counter never runs under TEMPO / TIME (TapeDeck's smallest window is 1100x640).
+- **TAKES** (T): the REC BARS and REST steppers appear only while take mode is on.
+
+## Settings
+
+File > Settings (or SETTINGS in the library) opens one page in TapeDeck's own look:
+
+| Section | What's there |
+|---|---|
+| **AUDIO** | the interface, driver type, inputs / outputs, sample rate and buffer. With ASIO selected, Steinberg's ASIO logo and trademark line sit right under it. |
+| **RECORDING** | latency offset (if takes land early or late), count-in (OFF / 1 BAR / 2 BARS, kept for next time), input monitoring, click volume |
+| **LIBRARY** | where songs are saved, OPEN FOLDER / CHANGE..., and (Windows) **Open .tdbook files with TapeDeck** |
+| **UPDATES** | the opt-in "check for updates when TapeDeck starts" and CHECK NOW (desktop). Help > About links here. |
+| **ADVANCED** | folded away: ticks per beat (counter display only) and the reverb's room size / damping for all tracks |
+
 ## Copy, paste, delete
 
 - **Click a clip** (gold outline) and **Ctrl+C** copies it - with all its takes. Click a track's empty lane where it should go (moves the playhead there) and **Ctrl+V**. The playhead jumps to the end of the paste, so pressing Ctrl+V again lays copies back to back. Each copy keeps its own take arrows: pick a different take per copy.
@@ -158,7 +182,9 @@ Android's own launch screen (before the app starts) is the icon on dark wood (`a
 
 ## Phone layout
 
-- **Landscape = record and arrange.** Three tall track rows fill the screen (more on tablets): finger-sized ARM / M / S / FX, a full-width volume bar and the input beside the name. Swipe the track headers up/down to scroll; sliders and the input box don't scroll. Pan is in the mixer drawer and on the track page.
+- **Landscape = record and arrange.** Every control you tap is at least 44 px (about 48 dp, Android's finger size). Each track row has three lines - name and input, ARM / M / S / FX, then a full-width volume bar - so a phone shows two tracks at a time (tablets more). Swipe the track headers up/down to scroll; sliders and the input box don't scroll. Pan is in the mixer drawer and on the track page.
+- **FEEL** (deck, right) holds tempo (type, - / + or TAP), time signature, length, click and count-in on one sheet with big controls; the button shows the current tempo, meter, click and count-in. **MONITOR** sits next to it.
+- ZOOM - / + are in the bottom bar with LOOP, TAKES and the take steppers. The song title above the transport (or MENU > Songs in this book) switches songs.
 - **Portrait = track page.** Turn the phone upright (auto-rotate on) for the selected track's page: big EQ bars with low cut, compressor, reverb, pan, volume with a level meter, ARM / M / S / input, and the transport at the bottom. Swipe sideways or use < > for the next track. Turn it back for the deck - both edit the same settings.
 - The library works both ways up; the phone's Back gesture closes whatever is open, then goes to the library.
 
@@ -167,9 +193,10 @@ Android's own launch screen (before the app starts) is the icon on dark wood (`a
 TapeDeck records on a rigid grid, so its storage is built around that:
 
 - **One WAV per recording, written once, never rewritten.** Recording streams straight to
-  `Documents/TapeDeck Recordings/<track>_take_<time>.wav` (24-bit, at the device rate);
-  stopping just closes the file. Imports are copied there once (converted once to a WAV at
-  the device rate if needed).
+  the song's own folder, `TapeDeck Library/<Book>/Song NN/audio/<track>_take_<time>.wav`
+  (24-bit, at the device rate); a loose session outside the library records to
+  `Documents/TapeDeck Recordings`. Stopping just closes the file. Imports are copied there once
+  (converted once to a WAV at the device rate if needed).
 - **Clips are references.** A clip is *(source file, offset, length, gain)*; a take-mode
   clip holds one offset per take into the same file. Copy, paste, loop-fill and split only
   add references - they never copy audio, so they cost no disk space and no time.
@@ -274,17 +301,18 @@ signed with this PC's Android debug key - fine for your own devices, not for a s
 - Full-screen landscape, 2x UI on tablets and phones alike; asks for microphone permission on
   first launch (playback works without it).
 - No menu bar: big **MENU / UNDO / REDO** buttons replace the logo; MENU opens a sheet with every
-  menu item on finger-sized rows (built from the same menus as desktop). Popup menus get taller rows,
-  and the record steppers, M and zoom buttons are larger.
+  menu item on finger-sized rows (built from the same menus as desktop). Popup menus get taller rows;
+  see "Phone layout" for the 44 px controls and the FEEL sheet.
 - Long-press stands in for right-click (take menu on clips, track menus).
-- No file dialogs: Save writes `Documents/TapeDeck Projects/<project name>.dawproj`, Load lists
-  those projects, Export renders to `Documents/TapeDeck Exports/` and opens the Android share
-  sheet (Drive, Gmail, Quick Share, ...). Recordings live in `Documents/TapeDeck Recordings/`.
-- No keyboard-shortcut hints in the status bar.
+- Songs live in the library (`Documents/TapeDeck Library`, visible in the Files app) and save
+  themselves; there's no save dialog. SEND / IMPORT move books between phone and PC (IMPORT's
+  picker opens in Download). Export Mixdown renders to `Documents/TapeDeck Exports/` and opens the
+  share sheet (Drive, Gmail, Quick Share, ...). A loose session outside the library saves to
+  `Documents/TapeDeck Projects/` and records to `Documents/TapeDeck Recordings/`.
+- No keyboard-shortcut hints in the status bar or menus.
 
-**Known limits:** tablets fit well; phones fit (1200x540 logical) but controls and popup
-menus are small for fingers - a compact phone layout is future work. Android audio latency
-varies by device; check the Settings recording offset if takes land late.
+**Known limits:** Android audio latency varies by device; check the Settings recording offset if
+takes land late.
 
 ## Licence
 
@@ -292,7 +320,7 @@ TapeDeck is free and open source under the [GNU Affero General Public License v3
 
 It is built with [JUCE 8](https://juce.com) under JUCE's AGPLv3 option, and uses Steinberg's ASIO SDK under its GPLv3 option (section 13 of both licences allows the combination). Every bundled library and font is listed in `Resources/legal/THIRD_PARTY_NOTICES.txt`; that file and the licence (`Resources/legal/LICENSE.txt`) are embedded in the app (Help > About, or the ? button in the Library).
 
-**Privacy:** TapeDeck has no accounts and no network code. Your projects and recordings stay in the library folder you choose.
+**Privacy:** TapeDeck has no accounts, and the only network request is the opt-in update check (Settings > UPDATES), which asks GitHub for the latest version number. Your projects and recordings stay in the library folder you choose.
 
 ## Checking your audio interface (Windows)
 `TapeDeck.exe --ui-audio-probe=<report.txt>` (optionally `"--ui-audio-probe=<report.txt>|<name>"`, default name "SSL") opens the interface in every Windows driver mode at several buffer sizes, plays silence, and writes a report: buffer actually used, late callbacks (dropouts), driver xruns and the reported round-trip latency. It doesn't change your settings. Close other audio apps first: Exclusive Mode needs the device to itself.
