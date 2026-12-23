@@ -9,6 +9,7 @@
 #include "sync/SyncClient.h"
 #include "sync/SyncConflicts.h"
 #include "SyncUI.h"
+#include "AllFilesAccess.h"
 
 /**
  * Wi-Fi sync in the app (docs/SYNC.md sections 3.5 and 5) on top of the engine in sync/, with
@@ -65,6 +66,12 @@ public:
         std::function<bool()> getKeepOn;
         std::function<void(bool)> setKeepOn;
         std::function<void(const juce::String& bookFolder)> showBook; // result sheet: select that book in the library
+        // Phone, Android storage (AllFilesAccess.h): a library file it may not change while All files
+        // access is off ({} = none; checked before each sync), whether access is off now (a write
+        // failure then says what to do), and the system page that turns it on (SETTINGS).
+        std::function<juce::String()> storageProblem;
+        std::function<bool()> allFilesMissing;
+        std::function<void()> openAllFilesSettings;
     };
 
     struct Peer { juce::String id, name, lastSync, pairedAt; };
@@ -447,6 +454,21 @@ public:
         }
         syncing = true;
         cancelRequested = false;
+        if (role == Role::client && hooks.storageProblem)
+            if (const auto bad = hooks.storageProblem(); bad.isNotEmpty())
+            {
+                // Without All files access the files made before a reinstall can't be changed:
+                // say so before the sync starts instead of failing halfway.
+                syncing = false;
+                Sync::SyncResult r;
+                r.error = "storage_access";
+                r.message = AllFiles::syncText;
+                r.notes.add(bad);
+                lastResult = r;
+                changed();
+                resultPage(r);
+                return;
+            }
         if (hooks.openSongDirty && hooks.openSongDirty() && hooks.saveOpenSong) hooks.saveOpenSong();
         {
             const juce::ScopedLock sl(progressLock);
@@ -473,6 +495,19 @@ public:
         cancelRequested = true;
         client->cancel();
         if (progressLine) progressLine->setText("Stopping...");
+    }
+
+    /** A failed sync that is the phone's storage permission (a file it can't write / see / read
+        while All files access is off) says what to do instead. */
+    static Sync::SyncResult withStorageHint(Sync::SyncResult r, bool allFilesMissing)
+    {
+        if (r.ok || !allFilesMissing) return r;
+        const bool guard = r.error == "local_write_lost" || r.error == "unreadable";
+        if (!guard && !(r.error == "error" && r.message.contains("can't write"))) return r;
+        r.notes.add(r.error + ": " + r.message);
+        r.error = "storage_access";
+        r.message = AllFiles::syncText + (guard ? " Nothing was deleted." : "");
+        return r;
     }
 
     /** Test hook: the last result shown. */
@@ -798,6 +833,7 @@ private:
             r.error = "cancelled";
             r.message = "Sync cancelled. Nothing is lost: what was copied stays, and the next sync finishes the rest.";
         }
+        r = withStorageHint(r, hooks.allFilesMissing && hooks.allFilesMissing());
         lastResult = r;
         closePage();
         if (!r.changed.isEmpty() && hooks.applyIncoming) hooks.applyIncoming(r.changed);
@@ -836,6 +872,17 @@ private:
             p->body(r.message, "SyncError");
         std::vector<juce::Component*> foot;
         std::vector<int> widths;
+        if (!r.ok && r.error == "storage_access")
+        {
+            foot.push_back(p->button("SETTINGS", "SyncAllFilesSettings", [this] { if (hooks.openAllFilesSettings) hooks.openAllFilesSettings(); }, true));
+            widths.push_back(150);
+            foot.push_back(p->button("OK", "SyncResultOk", [this] { closePage(); }));
+            widths.push_back(110);
+            p->gap(6);
+            p->row(foot, widths);
+            show("Sync", std::move(page), [this] { closePage(); });
+            return;
+        }
         if (!r.ok && !juce::StringArray({ "not_paired", "auth", "different_library" }).contains(r.error))
         {
             foot.push_back(p->button("TRY AGAIN", "SyncRetry", [this] { closePage(); runSync({}); }));

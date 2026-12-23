@@ -19,6 +19,7 @@
 #include "FileAssociation.h"
 #include "LyricsSheet.h"
 #include "SyncController.h"
+#include "AllFilesAccess.h"
 #include <vector>
 
 /**
@@ -289,6 +290,15 @@ private:
     bool testAssociationOn = false;
     bool associationOn();
     void setAssociationOn(bool on);
+    // Android: All files access (AllFilesAccess.h), asked once at start and on resume; NOT NOW is
+    // kept in settings (allFilesNotNow). Tests: --ui-fake-no-all-files (desktop pretends it's off),
+    // --ui-all-files-allow (tap ALLOW), --ui-all-files-grant-on-open (the page "turns it on").
+    std::unique_ptr<AllFiles::Prompt> allFilesPrompt;
+    bool allFilesNotNowTest = false, allFilesGrantOnOpen = false;
+    void setupAllFilesPrompt();
+    void checkAllFilesAccess(int triesLeft);
+    bool allFilesBusy() const;
+    void openAllFilesSettings();
     // Android: a .tdbook opened / shared from another app (VIEW / SEND intent).
     void checkIncomingFile();
     juce::String lastIncomingUri;
