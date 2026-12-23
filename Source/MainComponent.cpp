@@ -8,6 +8,7 @@
 #include "AbletonExport.h"
 #include "DawExport.h"
 #include "BleedRemoval.h"
+#include "sync/SyncSelfTest.h"
 #include "Theme.h"
 #include "SettingsPanel.h"
 #include "ConsoleLookAndFeel.h"
@@ -928,6 +929,16 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             std::fprintf(stdout, "LIBRARY_SELFTEST %s\n", result.toRawUTF8());
             std::fflush(stdout);
             juce::File(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("tapedeck_library_selftest.txt")).replaceWithText(result);
+            juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
+            return;
+        }
+        // --ui-sync-selftest=<dir>[|<vectors.json>]: the Wi-Fi sync engine (vectors, crypto, 127.0.0.1
+        // host+client loopback with two temp libraries); writes <dir>/result.txt, prints PASS/FAIL, quits.
+        if (arg.startsWith("--ui-sync-selftest="))
+        {
+            const auto result = Sync::SelfTest::run(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            std::fprintf(stdout, "SYNC_SELFTEST %s\n", result.toRawUTF8());
+            std::fflush(stdout);
             juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
             return;
         }
