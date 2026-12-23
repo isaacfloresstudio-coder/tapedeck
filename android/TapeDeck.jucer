@@ -55,6 +55,15 @@
       <FILE id="src044" name="DawExport.h" compile="0" resource="0" file="../Source/DawExport.h"/>
       <FILE id="src045" name="AudioProbe.h" compile="0" resource="0" file="../Source/AudioProbe.h"/>
       <FILE id="src046" name="FileAssociation.h" compile="0" resource="0" file="../Source/FileAssociation.h"/>
+      <FILE id="src047" name="SyncCrypto.h" compile="0" resource="0" file="../Source/sync/SyncCrypto.h"/>
+      <FILE id="src048" name="SyncManifest.h" compile="0" resource="0" file="../Source/sync/SyncManifest.h"/>
+      <FILE id="src049" name="SyncPlan.h" compile="0" resource="0" file="../Source/sync/SyncPlan.h"/>
+      <FILE id="src050" name="SyncMerge.h" compile="0" resource="0" file="../Source/sync/SyncMerge.h"/>
+      <FILE id="src051" name="SyncPairing.h" compile="0" resource="0" file="../Source/sync/SyncPairing.h"/>
+      <FILE id="src052" name="SyncHttp.h" compile="0" resource="0" file="../Source/sync/SyncHttp.h"/>
+      <FILE id="src053" name="SyncHost.h" compile="0" resource="0" file="../Source/sync/SyncHost.h"/>
+      <FILE id="src054" name="SyncClient.h" compile="0" resource="0" file="../Source/sync/SyncClient.h"/>
+      <FILE id="src055" name="SyncSelfTest.h" compile="0" resource="0" file="../Source/sync/SyncSelfTest.h"/>
       <FILE id="src040" name="BleedRemoval.h" compile="0" resource="0" file="../Source/BleedRemoval.h"/>
       <FILE id="src032" name="AudioPool.h" compile="0" resource="0" file="../Source/AudioPool.h"/>
       <FILE id="src033" name="ClipRender.h" compile="0" resource="0" file="../Source/ClipRender.h"/>
@@ -91,7 +100,7 @@
   </MODULES>
   <JUCEOPTIONS JUCE_USE_ANDROID_OBOE="1" JUCE_STRICT_REFCOUNTEDPOINTER="1"/>
   <EXPORTFORMATS>
-    <ANDROIDSTUDIO targetFolder="Builds/Android" androidMinimumSDK="26" androidTargetSDK="35"
+    <ANDROIDSTUDIO androidInternetNeeded="1" targetFolder="Builds/Android" androidMinimumSDK="26" androidTargetSDK="35"
                    androidTheme="@style/TapeDeckTheme" androidAdditionalResourceFolders="res"
                    microphonePermissionNeeded="1" androidEnableContentSharing="1" androidScreenOrientation="unspecified"
                    bigIcon="res020" smallIcon="res021"

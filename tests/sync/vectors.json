@@ -1,0 +1,782 @@
+{
+ "version": 1,
+ "about": "Shared sync test vectors (docs/SYNC.md section 7). plan: manifests {path: sha256} -> expected actions [op, path] in path order and the base both sides agree on afterwards (conflict paths left out). diff3: line merges, lines split on \\n. json_merge: generic three-way JSON helpers.",
+ "plan": [
+  {
+   "name": "row 1: same / same -> nothing",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {
+    "Notes/page.md": "sha-a"
+   },
+   "remote": {
+    "Notes/page.md": "sha-a"
+   },
+   "actions": [],
+   "base_after": {
+    "Notes/page.md": "sha-a"
+   }
+  },
+  {
+   "name": "row 2: same / changed -> download",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {
+    "Notes/page.md": "sha-a"
+   },
+   "remote": {
+    "Notes/page.md": "sha-b"
+   },
+   "actions": [
+    [
+     "download",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/page.md": "sha-b"
+   }
+  },
+  {
+   "name": "row 3: changed / same -> upload",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {
+    "Notes/page.md": "sha-b"
+   },
+   "remote": {
+    "Notes/page.md": "sha-a"
+   },
+   "actions": [
+    [
+     "upload",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/page.md": "sha-b"
+   }
+  },
+  {
+   "name": "row 4: changed / changed, equal -> record",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {
+    "Notes/page.md": "sha-b"
+   },
+   "remote": {
+    "Notes/page.md": "sha-b"
+   },
+   "actions": [
+    [
+     "record",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/page.md": "sha-b"
+   }
+  },
+  {
+   "name": "row 5: changed / changed, different -> conflict",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {
+    "Notes/page.md": "sha-b"
+   },
+   "remote": {
+    "Notes/page.md": "sha-c"
+   },
+   "actions": [
+    [
+     "conflict",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {}
+  },
+  {
+   "name": "row 6: deleted / same -> delete remote",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {},
+   "remote": {
+    "Notes/page.md": "sha-a"
+   },
+   "actions": [
+    [
+     "delete_remote",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {}
+  },
+  {
+   "name": "row 7: same / deleted -> delete local",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {
+    "Notes/page.md": "sha-a"
+   },
+   "remote": {},
+   "actions": [
+    [
+     "delete_local",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {}
+  },
+  {
+   "name": "row 8: deleted / changed -> download (edit beats delete)",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {},
+   "remote": {
+    "Notes/page.md": "sha-b"
+   },
+   "actions": [
+    [
+     "download",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/page.md": "sha-b"
+   }
+  },
+  {
+   "name": "row 9: changed / deleted -> upload (edit beats delete)",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {
+    "Notes/page.md": "sha-b"
+   },
+   "remote": {},
+   "actions": [
+    [
+     "upload",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/page.md": "sha-b"
+   }
+  },
+  {
+   "name": "row 10: deleted / deleted -> nothing",
+   "mode": "",
+   "base": {
+    "Notes/page.md": "sha-a"
+   },
+   "local": {},
+   "remote": {},
+   "actions": [],
+   "base_after": {}
+  },
+  {
+   "name": "added here only -> upload",
+   "mode": "",
+   "base": {},
+   "local": {
+    "Notes/page.md": "sha-a"
+   },
+   "remote": {},
+   "actions": [
+    [
+     "upload",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/page.md": "sha-a"
+   }
+  },
+  {
+   "name": "added there only -> download",
+   "mode": "",
+   "base": {},
+   "local": {},
+   "remote": {
+    "Notes/page.md": "sha-a"
+   },
+   "actions": [
+    [
+     "download",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/page.md": "sha-a"
+   }
+  },
+  {
+   "name": "added on both, same -> record",
+   "mode": "",
+   "base": {},
+   "local": {
+    "Notes/page.md": "sha-a"
+   },
+   "remote": {
+    "Notes/page.md": "sha-a"
+   },
+   "actions": [
+    [
+     "record",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/page.md": "sha-a"
+   }
+  },
+  {
+   "name": "added on both, different -> conflict",
+   "mode": "",
+   "base": {},
+   "local": {
+    "Notes/page.md": "sha-a"
+   },
+   "remote": {
+    "Notes/page.md": "sha-b"
+   },
+   "actions": [
+    [
+     "conflict",
+     "Notes/page.md"
+    ]
+   ],
+   "base_after": {}
+  },
+  {
+   "name": "rename here = delete + add",
+   "mode": "",
+   "base": {
+    "Notes/old.md": "sha-a"
+   },
+   "local": {
+    "Notes/new.md": "sha-a"
+   },
+   "remote": {
+    "Notes/old.md": "sha-a"
+   },
+   "actions": [
+    [
+     "upload",
+     "Notes/new.md"
+    ],
+    [
+     "delete_remote",
+     "Notes/old.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/new.md": "sha-a"
+   }
+  },
+  {
+   "name": "rename there = delete + add",
+   "mode": "",
+   "base": {
+    "Notes/old.md": "sha-a"
+   },
+   "local": {
+    "Notes/old.md": "sha-a"
+   },
+   "remote": {
+    "Notes/new.md": "sha-a"
+   },
+   "actions": [
+    [
+     "download",
+     "Notes/new.md"
+    ],
+    [
+     "delete_local",
+     "Notes/old.md"
+    ]
+   ],
+   "base_after": {
+    "Notes/new.md": "sha-a"
+   }
+  },
+  {
+   "name": "many paths, sorted by path",
+   "mode": "",
+   "base": {
+    "a.md": "sha-a",
+    "b.md": "sha-a",
+    "c.md": "sha-a"
+   },
+   "local": {
+    "a.md": "sha-b",
+    "b.md": "sha-a",
+    "c.md": "sha-a",
+    "d.md": "sha-c"
+   },
+   "remote": {
+    "a.md": "sha-a",
+    "b.md": "sha-c",
+    "e.md": "sha-a"
+   },
+   "actions": [
+    [
+     "upload",
+     "a.md"
+    ],
+    [
+     "download",
+     "b.md"
+    ],
+    [
+     "delete_local",
+     "c.md"
+    ],
+    [
+     "upload",
+     "d.md"
+    ],
+    [
+     "download",
+     "e.md"
+    ]
+   ],
+   "base_after": {
+    "a.md": "sha-b",
+    "b.md": "sha-c",
+    "d.md": "sha-c",
+    "e.md": "sha-a"
+   }
+  },
+  {
+   "name": "first sync: take remote (USE THE PC'S LIBRARY ON THIS PHONE)",
+   "mode": "take_remote",
+   "base": {
+    "x.md": "sha-a"
+   },
+   "local": {
+    "a.md": "sha-a",
+    "b.md": "sha-b",
+    "s.md": "sha-c"
+   },
+   "remote": {
+    "a.md": "sha-b",
+    "c.md": "sha-c",
+    "s.md": "sha-c"
+   },
+   "actions": [
+    [
+     "download",
+     "a.md"
+    ],
+    [
+     "delete_local",
+     "b.md"
+    ],
+    [
+     "download",
+     "c.md"
+    ],
+    [
+     "record",
+     "s.md"
+    ]
+   ],
+   "base_after": {
+    "a.md": "sha-b",
+    "c.md": "sha-c",
+    "s.md": "sha-c"
+   }
+  },
+  {
+   "name": "first sync: give local (USE THIS PHONE'S LIBRARY ON THE PC)",
+   "mode": "give_local",
+   "base": {
+    "x.md": "sha-a"
+   },
+   "local": {
+    "a.md": "sha-a",
+    "b.md": "sha-b",
+    "s.md": "sha-c"
+   },
+   "remote": {
+    "a.md": "sha-b",
+    "c.md": "sha-c",
+    "s.md": "sha-c"
+   },
+   "actions": [
+    [
+     "upload",
+     "a.md"
+    ],
+    [
+     "upload",
+     "b.md"
+    ],
+    [
+     "delete_remote",
+     "c.md"
+    ],
+    [
+     "record",
+     "s.md"
+    ]
+   ],
+   "base_after": {
+    "a.md": "sha-a",
+    "b.md": "sha-b",
+    "s.md": "sha-c"
+   }
+  },
+  {
+   "name": "first sync: combine (empty base, differing files conflict)",
+   "mode": "combine",
+   "base": {
+    "a.md": "sha-b"
+   },
+   "local": {
+    "a.md": "sha-a",
+    "b.md": "sha-b",
+    "s.md": "sha-c"
+   },
+   "remote": {
+    "a.md": "sha-b",
+    "c.md": "sha-c",
+    "s.md": "sha-c"
+   },
+   "actions": [
+    [
+     "conflict",
+     "a.md"
+    ],
+    [
+     "upload",
+     "b.md"
+    ],
+    [
+     "download",
+     "c.md"
+    ],
+    [
+     "record",
+     "s.md"
+    ]
+   ],
+   "base_after": {
+    "b.md": "sha-b",
+    "c.md": "sha-c",
+    "s.md": "sha-c"
+   }
+  }
+ ],
+ "diff3": [
+  {
+   "name": "only local changed",
+   "base": "a\nb\nc",
+   "local": "a\nB\nc",
+   "remote": "a\nb\nc",
+   "clean": true,
+   "result": "a\nB\nc"
+  },
+  {
+   "name": "only remote changed",
+   "base": "a\nb\nc",
+   "local": "a\nb\nc",
+   "remote": "a\nb\nC",
+   "clean": true,
+   "result": "a\nb\nC"
+  },
+  {
+   "name": "different regions",
+   "base": "1\n2\n3\n4\n5",
+   "local": "ONE\n2\n3\n4\n5",
+   "remote": "1\n2\n3\n4\nFIVE",
+   "clean": true,
+   "result": "ONE\n2\n3\n4\nFIVE"
+  },
+  {
+   "name": "same change on both",
+   "base": "a\nb\nc",
+   "local": "a\nX\nc",
+   "remote": "a\nX\nc",
+   "clean": true,
+   "result": "a\nX\nc"
+  },
+  {
+   "name": "same line changed differently -> conflict",
+   "base": "a\nb\nc",
+   "local": "a\nX\nc",
+   "remote": "a\nY\nc",
+   "clean": false
+  },
+  {
+   "name": "adjacent lines changed -> conflict",
+   "base": "1\n2\n3\n4",
+   "local": "1\nTWO\n3\n4",
+   "remote": "1\n2\nTHREE\n4",
+   "clean": false
+  },
+  {
+   "name": "delete here, edit elsewhere there",
+   "base": "1\n2\n3\n4\n5",
+   "local": "1\n3\n4\n5",
+   "remote": "1\n2\n3\n4\nFIVE",
+   "clean": true,
+   "result": "1\n3\n4\nFIVE"
+  },
+  {
+   "name": "insert at the same spot, one a prefix of the other -> longer",
+   "base": "a\nb",
+   "local": "a\nx\nb",
+   "remote": "a\nx\ny\nb",
+   "clean": true,
+   "result": "a\nx\ny\nb"
+  },
+  {
+   "name": "insert at the same spot, different -> conflict",
+   "base": "a\nb",
+   "local": "a\nx\nb",
+   "remote": "a\ny\nb",
+   "clean": false
+  },
+  {
+   "name": "empty base, different files -> conflict",
+   "base": "",
+   "local": "a\nb",
+   "remote": "a\nc",
+   "clean": false
+  },
+  {
+   "name": "TrainLog double-set: day page edited on both, sections apart",
+   "base": "# 2026-12-20\n[Pull]\nRing row  3x12\nRing pull-up  3x8\n\n[Legs]\nPistol squat  3x6/side\n",
+   "local": "# 2026-12-20\n[Pull]\nRing row  3x12\nRing pull-up  3x8\nFront lever adv tuck  5x10s\n\n[Legs]\nPistol squat  3x6/side\n",
+   "remote": "# 2026-12-20\n[Pull]\nRing row  3x12\nRing pull-up  3x8\n\n[Legs]\nPistol squat  3x6/side\nNordic curl  3x5\n",
+   "clean": true,
+   "result": "# 2026-12-20\n[Pull]\nRing row  3x12\nRing pull-up  3x8\nFront lever adv tuck  5x10s\n\n[Legs]\nPistol squat  3x6/side\nNordic curl  3x5\n"
+  }
+ ],
+ "json_merge": [
+  {
+   "name": "keys: different keys changed",
+   "fn": "merge_keys",
+   "base": {
+    "a": 1,
+    "b": 1,
+    "c": 1
+   },
+   "local": {
+    "a": 2,
+    "b": 1,
+    "c": 1
+   },
+   "remote": {
+    "a": 1,
+    "b": 3,
+    "c": 1
+   },
+   "result": {
+    "a": 2,
+    "b": 3,
+    "c": 1
+   }
+  },
+  {
+   "name": "keys: deleted on one side",
+   "fn": "merge_keys",
+   "base": {
+    "a": 1,
+    "b": 1
+   },
+   "local": {
+    "a": 1
+   },
+   "remote": {
+    "a": 1,
+    "b": 1
+   },
+   "result": {
+    "a": 1
+   }
+  },
+  {
+   "name": "keys: added on both sides",
+   "fn": "merge_keys",
+   "base": {},
+   "local": {
+    "x": 1
+   },
+   "remote": {
+    "y": 2
+   },
+   "result": {
+    "x": 1,
+    "y": 2
+   }
+  },
+  {
+   "name": "keys: both changed differently, local preferred",
+   "fn": "merge_keys",
+   "base": {
+    "a": 1
+   },
+   "local": {
+    "a": 2
+   },
+   "remote": {
+    "a": 3
+   },
+   "result": {
+    "a": 2
+   }
+  },
+  {
+   "name": "id list: union, delete on one side",
+   "fn": "merge_id_list",
+   "order_from": "local",
+   "base": [
+    {
+     "id": "1",
+     "file": "a.md"
+    },
+    {
+     "id": "2",
+     "file": "b.md"
+    }
+   ],
+   "local": [
+    {
+     "id": "1",
+     "file": "a.md"
+    },
+    {
+     "id": "2",
+     "file": "b.md"
+    },
+    {
+     "id": "3",
+     "file": "c.md"
+    }
+   ],
+   "remote": [
+    {
+     "id": "2",
+     "file": "b.md"
+    },
+    {
+     "id": "4",
+     "file": "d.md"
+    }
+   ],
+   "result": [
+    {
+     "id": "2",
+     "file": "b.md"
+    },
+    {
+     "id": "4",
+     "file": "d.md"
+    },
+    {
+     "id": "3",
+     "file": "c.md"
+    }
+   ]
+  },
+  {
+   "name": "id list: order from remote, renamed file merged",
+   "fn": "merge_id_list",
+   "order_from": "remote",
+   "base": [
+    {
+     "id": "1",
+     "file": "a.md"
+    },
+    {
+     "id": "2",
+     "file": "b.md"
+    }
+   ],
+   "local": [
+    {
+     "id": "1",
+     "file": "a.md"
+    },
+    {
+     "id": "2",
+     "file": "b.md"
+    }
+   ],
+   "remote": [
+    {
+     "id": "2",
+     "file": "B2.md"
+    },
+    {
+     "id": "1",
+     "file": "a.md"
+    }
+   ],
+   "result": [
+    {
+     "id": "2",
+     "file": "B2.md"
+    },
+    {
+     "id": "1",
+     "file": "a.md"
+    }
+   ]
+  },
+  {
+   "name": "id list: two ids for one file keep the ordering side's",
+   "fn": "merge_id_list",
+   "order_from": "local",
+   "dedupe_key": "file",
+   "base": [],
+   "local": [
+    {
+     "id": "L",
+     "file": "2026-12-20.md"
+    }
+   ],
+   "remote": [
+    {
+     "id": "R",
+     "file": "2026-12-20.md"
+    },
+    {
+     "id": "R2",
+     "file": "2026-12-19.md"
+    }
+   ],
+   "result": [
+    {
+     "id": "R2",
+     "file": "2026-12-19.md"
+    },
+    {
+     "id": "L",
+     "file": "2026-12-20.md"
+    }
+   ]
+  }
+ ]
+}
