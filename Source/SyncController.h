@@ -30,21 +30,25 @@
  * and the keep-sync-on choice in TapeDeck.settings; none of these sync.
  * Every callback from the engine's threads hops to the message thread here.
  */
+/** SyncController's network/state overrides (outside the class: Android's clang won't take a
+    nested struct with default member initialisers as a default argument). */
+struct SyncControllerOptions
+{
+    juce::File stateDir;                          // {} = <app data>/TapeDeck (sync_pairs.json, sync_device.json)
+    juce::String deviceName;                      // {} = "PC" / "Phone"
+    juce::String bind;                            // host address ("" = all; tests "127.0.0.1")
+    int port = Sync::Host::DEFAULT_PORT;          // tests: 0 = any free port
+    int discoveryPort = Sync::DISCOVERY_PORT;     // host: answers here (< 0 = never); client: asks here
+    juce::String discoveryBind;
+    juce::StringArray discoveryTargets { "255.255.255.255" };
+};
+
 class SyncController : public juce::ChangeBroadcaster, private juce::Timer
 {
 public:
     enum class Role { host, client };
 
-    struct Options
-    {
-        juce::File stateDir;                          // {} = <app data>/TapeDeck (sync_pairs.json, sync_device.json)
-        juce::String deviceName;                      // {} = "PC" / "Phone"
-        juce::String bind;                            // host address ("" = all; tests "127.0.0.1")
-        int port = Sync::Host::DEFAULT_PORT;          // tests: 0 = any free port
-        int discoveryPort = Sync::DISCOVERY_PORT;     // host: answers here (< 0 = never); client: asks here
-        juce::String discoveryBind;
-        juce::StringArray discoveryTargets { "255.255.255.255" };
-    };
+    using Options = SyncControllerOptions;
 
     struct Hooks
     {
