@@ -68,7 +68,7 @@ namespace Sync::Conflicts
             for (auto& f : dir.findChildFiles(juce::File::findFiles, false, "*"))
             {
                 juce::String orig, peer, date;
-                if (f.getFileName().endsWith(".sync-tmp") || !parse(f.getFileName(), orig, peer, date)) continue;
+                if (isScratchName(f.getFileName()) || !parse(f.getFileName(), orig, peer, date)) continue;
                 auto& g = groups[peer + "|" + date];
                 g.peer = peer;
                 g.date = date;

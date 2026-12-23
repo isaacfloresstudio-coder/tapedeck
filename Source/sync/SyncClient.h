@@ -57,6 +57,9 @@ namespace Sync
         static constexpr int MAX_ROUNDS = 5;
 
         std::function<void(int done, int total, const juce::String& path, juce::int64 bytesDone, juce::int64 bytesTotal)> onProgress;
+        /** Self-test only: runs after a download lands (deleting the file there simulates Android
+            hiding a file the app just wrote). */
+        std::function<void(const juce::File&)> afterDownloadForTest;
         int timeoutMs = 15000;
         int discoveryPort = DISCOVERY_PORT;
         /** Test hook: after this many /file transfers the next one fails like a dropped connection. */
@@ -96,6 +99,8 @@ namespace Sync
             if (code == "pairing_closed") return "The PC isn't pairing right now. Open SETTINGS > SYNC WITH PHONE on the PC.";
             if (code == "bad_host") return "That PC didn't prove it knows the code. Try again.";
             if (code == "bad_mode") return "Unknown first-sync choice.";
+            if (code == "local_write_lost") return "This phone wrote " + detail + " but can't see it afterwards (Android storage permission). Nothing was deleted; the sync stopped.";
+            if (code == "unreadable") return "Can't read " + detail + " on this phone. Nothing was deleted; the sync stopped.";
             return "The sync failed: " + (detail.isNotEmpty() ? detail : code);
         }
 
@@ -425,6 +430,7 @@ namespace Sync
             else if (lib["library_id"].toString() != remote["library_id"].toString())
                 return fail(res, "different_library");
             ShaMap working = stored.isObject() ? shasFromVar(stored) : ShaMap();
+            juce::StringArray writtenHere;   // files this sync wrote locally: a later scan must see them
             bool converged = false;
             for (int rnd = 0; rnd < MAX_ROUNDS; ++rnd)
             {
@@ -434,7 +440,13 @@ namespace Sync
                     if (r.error.isNotEmpty()) return fail(res, r.error, r.detail);
                     remote = r.data;
                 }
-                const auto local = build(root, TapeDeck::excludes());
+                juce::StringArray unreadable;
+                const auto local = build(root, TapeDeck::excludes(), true, &unreadable);
+                if (!unreadable.isEmpty()) return fail(res, "unreadable", unreadable[0]);
+                // a file we just wrote that the scan can't see would plan as "deleted here" and be
+                // deleted on the PC: stop instead (nothing committed, the old base stays)
+                for (auto& w : writtenHere)
+                    if (local.find(w) == local.end()) return fail(res, "local_write_lost", w);
                 const auto remoteFiles = shasFromVar(remote["files"]);
                 auto pl = plan(working, shas(local), remoteFiles, rnd == 0 ? mode : MODE_NORMAL);
                 if (pl.actions.empty())
@@ -459,7 +471,11 @@ namespace Sync
                         else next.erase(a.path);
                     }
                     else if (out.sha.isEmpty()) next.erase(a.path);
-                    else next[a.path] = out.sha;
+                    else
+                    {
+                        next[a.path] = out.sha;
+                        if (a.op == "download") writtenHere.addIfNotAlreadyThere(a.path);
+                    }
                     ++curDone;
                 }
                 if (onProgress) onProgress(curDone, curTotal, {}, 0, 0);
@@ -532,11 +548,11 @@ namespace Sync
             return { "error", "unknown action " + a.op, {}, false };
         }
 
-        /** GET the file into "<path>.sync-tmp", check its sha, rename it into place. */
+        /** GET the file into "<name>.sync-tmp.<ext>", check its sha, rename it into place. */
         Outcome download(const juce::String& p)
         {
             const auto dest = fileAt(root, p);
-            const juce::File tmp(dest.getFullPathName() + ".sync-tmp");
+            const juce::File tmp(scratchFor(dest));
             auto r = request("GET", fileTarget(p), {}, {}, true, tmp, p);
             if (r.error.isNotEmpty()) { tmp.deleteFile(); return fromResp(r); }
             if (r.status == 404) { tmp.deleteFile(); return keep(); }
@@ -546,6 +562,7 @@ namespace Sync
                 return r.status != 200 ? fromStatus(r) : Outcome{ "interrupted", {}, {}, false };
             }
             if (!replaceWith(tmp, dest)) { tmp.deleteFile(); return { "error", "can't write " + p, {}, false }; }
+            if (afterDownloadForTest) afterDownloadForTest(dest);
             return { {}, {}, r.sha, false };
         }
 
@@ -588,7 +605,7 @@ namespace Sync
             if (!local.existsAsFile() || localSha(p) != a.local) return keep();
             const auto copyRel = conflictName(p, peerName, remoteFiles);
             const auto copyFile = fileAt(root, copyRel);
-            const juce::File tmp(copyFile.getFullPathName() + ".sync-tmp");
+            const juce::File tmp(scratchFor(copyFile));
             auto g = request("GET", fileTarget(p), {}, {}, true, tmp, p);
             if (g.error.isNotEmpty()) { tmp.deleteFile(); return fromResp(g); }
             if (g.status == 404) { tmp.deleteFile(); return keep(); }

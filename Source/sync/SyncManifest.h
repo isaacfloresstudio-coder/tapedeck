@@ -31,7 +31,7 @@ namespace Sync
         inline juce::StringArray baseExclude()
         {
             return { ".backups/", ".sync/", ".history/", ".pocketlog-inbox/",
-                     "*.tmp", "*.bak", "*.sync-tmp", "*.sync-bak", "desktop.ini", ".DS_Store", "Thumbs.db" };
+                     "*.tmp", "*.bak", "*.sync-tmp", "*.sync-bak", "*.sync-tmp.*", "*.sync-bak.*", "desktop.ini", ".DS_Store", "Thumbs.db" };
         }
 
         /** Godot String.match: "*" and "?" wildcards, case-sensitive. */
@@ -185,7 +185,24 @@ namespace Sync
 
     // ---------------------------------------------------------------- atomic writes
 
-    /** Renames tmp over path (ReplaceFile / rename), falling back to a swap through "<path>.sync-bak". */
+    /** A sibling scratch name that KEEPS the extension: "book.json" -> "book.sync-tmp.json".
+        Android's scoped storage indexes a file by its MIME type (from the extension); renaming
+        "x.json.sync-tmp" (octet-stream) to "x.json" leaves the index on the old name, so an app
+        without All files access can't see the file it just wrote. Same extension = same type. */
+    inline juce::File scratchFor(const juce::File& f, const juce::String& tag = "sync-tmp")
+    {
+        const auto ext = f.getFileExtension();   // ".json", "" for none
+        return f.getSiblingFile(f.getFileNameWithoutExtension() + "." + tag + ext);
+    }
+
+    /** Old ("x.json.sync-tmp") and new ("x.sync-tmp.json") scratch names. */
+    inline bool isScratchName(const juce::String& name)
+    {
+        return name.endsWith(".sync-tmp") || name.endsWith(".sync-bak")
+            || name.contains(".sync-tmp.") || name.contains(".sync-bak.");
+    }
+
+    /** Renames tmp over path (ReplaceFile / rename), falling back to a swap through "<name>.sync-bak.<ext>". */
     inline bool replaceWith(const juce::File& tmp, const juce::File& path)
     {
         path.getParentDirectory().createDirectory();
@@ -193,7 +210,7 @@ namespace Sync
             return tmp.moveFileTo(path);
         if (tmp.replaceFileIn(path))
             return true;
-        const juce::File bakFile(path.getFullPathName() + ".sync-bak");
+        const juce::File bakFile(scratchFor(path, "sync-bak"));
         bakFile.deleteFile();
         if (!path.moveFileTo(bakFile)) return false;
         if (!tmp.moveFileTo(path)) { bakFile.moveFileTo(path); return false; }
@@ -204,7 +221,7 @@ namespace Sync
     inline bool writeBytesAtomic(const juce::File& path, const void* data, size_t n)
     {
         path.getParentDirectory().createDirectory();
-        const juce::File tmp(path.getFullPathName() + ".sync-tmp");
+        const juce::File tmp(scratchFor(path));
         tmp.deleteFile();
         {
             juce::FileOutputStream out(tmp);
@@ -229,7 +246,10 @@ namespace Sync
     // ---------------------------------------------------------------- the manifest
 
     /** Builds the manifest of `root`. `excludes` = the app's SYNC_EXCLUDE (added to the base list). */
-    inline Manifest build(const juce::File& root, const juce::StringArray& excludes = {}, bool useCache = true)
+    /** unreadable (optional) gets every file that exists but couldn't be hashed: a caller must treat
+        those as errors, never as deleted. */
+    inline Manifest build(const juce::File& root, const juce::StringArray& excludes = {}, bool useCache = true,
+                          juce::StringArray* unreadable = nullptr)
     {
         juce::StringArray files;
         ManifestDetail::walk(root, {}, ManifestDetail::allExcludes(excludes), files);
@@ -253,7 +273,7 @@ namespace Sync
             if (sha.isEmpty())
             {
                 sha = hashFile(f);
-                if (sha.isEmpty()) continue;
+                if (sha.isEmpty()) { if (unreadable) unreadable->add(rel); continue; }
                 if (!(hit.isObject() && hit["sha256"].toString() == sha && (juce::int64) hit.getProperty("size", -1) == size
                       && (juce::int64) hit.getProperty("mtime", -1) == mtime))
                     cacheChanged = true;
@@ -320,7 +340,7 @@ namespace Sync
         {
             to.createDirectory();
             for (auto& f : from.findChildFiles(juce::File::findFiles, false, "*", juce::File::FollowSymlinks::no))
-                if (!f.getFileName().endsWith(".sync-tmp"))
+                if (!isScratchName(f.getFileName()))
                     f.copyFileTo(to.getChildFile(f.getFileName()));
             for (auto& d : from.findChildFiles(juce::File::findDirectories, false, "*", juce::File::FollowSymlinks::no))
             {
