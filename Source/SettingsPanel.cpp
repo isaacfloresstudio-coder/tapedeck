@@ -85,6 +85,11 @@ SettingsPanel::SettingsPanel(AudioEngine& engineToUse, Hooks hooksToUse)
     updatesToggle.setVisible((bool) hooks.getUpdateChecks);
     checkNowButton.setVisible((bool) hooks.getUpdateChecks);
 
+    // ---- SYNC
+    if (hooks.makeSyncSection)
+        if ((syncSection = hooks.makeSyncSection()) != nullptr)
+            addAndMakeVisible(*syncSection);
+
     // ---- ADVANCED (folded)
     advancedButton.onClick = [this] { setAdvancedOpen(!advancedOpen); };
     addAndMakeVisible(advancedButton);
@@ -198,7 +203,7 @@ void SettingsPanel::refreshLatencyInfo()
 void SettingsPanel::childBoundsChanged(juce::Component* child)
 {
     // The device picker resizes itself when the driver / device changes: lay out again.
-    if (child == &deviceSelector && !laying)
+    if ((child == &deviceSelector || (syncSection != nullptr && child == syncSection.get())) && !laying)
         resized();
 }
 
@@ -295,6 +300,14 @@ void SettingsPanel::resized()
             note("Double-click a book from your phone to import it. Just for your Windows account.");
             y += gap;
         }
+    }
+
+    // SYNC WITH PHONE (it paints its own header and sets its own height)
+    if (syncSection != nullptr)
+    {
+        syncSection->setBounds(0, y, width, juce::jmax(40, syncSection->getHeight()));
+        syncSection->resized();
+        y = syncSection->getBottom() + gap;
     }
 
     // UPDATES

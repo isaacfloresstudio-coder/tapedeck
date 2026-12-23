@@ -91,6 +91,7 @@ namespace Sync
             if (code == "interrupted") return "The sync stopped halfway (the connection dropped). Nothing is lost: sync again.";
             if (code == "busy") return "Files kept changing during the sync. Sync again.";
             if (code == "busy_already") return "A sync is already running.";
+            if (code == "pc_busy") return t + " on your PC is recording or playing. Sync again when it stops.";
             if (code == "wrong_code") return "That code isn't right. Check the code on the PC.";
             if (code == "pairing_closed") return "The PC isn't pairing right now. Open SETTINGS > SYNC WITH PHONE on the PC.";
             if (code == "bad_host") return "That PC didn't prove it knows the code. Try again.";
@@ -223,6 +224,7 @@ namespace Sync
         /** Pairs with the PC at host:port using the code it shows (generates the RSA key: ~1 s). */
         PairResult pair(const juce::String& hostIp, int hostPort, const juce::String& code)
         {
+            cancelled = false;
             host = hostIp;
             port = hostPort;
             const auto begin = Pairing::clientBegin();
@@ -261,6 +263,7 @@ namespace Sync
         /** The one tap: finds the paired PC (broadcast, then its last known address) and syncs. */
         SyncResult syncPaired(juce::String peerId = {}, const juce::String& firstMode = {}, const juce::StringArray& targets = { "255.255.255.255" })
         {
+            cancelled = false;   // (a CANCEL of the last sync doesn't stop this one finding the PC)
             const auto all = pairing->pairs();
             if (peerId.isEmpty())
                 if (auto* o = all.getDynamicObject())
@@ -342,6 +345,7 @@ namespace Sync
             const auto d = juce::JSON::parse(r.body.toString());
             const auto why = d.isObject() ? d.getProperty("error", "").toString() : juce::String();
             if (r.status == 401) return { why == "clock" ? "clock" : "auth", {}, {} };
+            if (r.status == 503) return { "pc_busy", {}, {} };   // the PC is recording / playing
             return { "error", juce::String(r.status) + " " + why, {} };
         }
 

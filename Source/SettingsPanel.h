@@ -32,6 +32,8 @@ public:
         std::function<bool()> getUpdateChecks;  // empty = not offered (phones)
         std::function<void(bool)> setUpdateChecks;
         std::function<void()> checkUpdatesNow;
+        // Wi-Fi sync: SYNC WITH PHONE (PC) / SYNC WITH PC (phone); it sizes its own height.
+        std::function<std::unique_ptr<juce::Component>()> makeSyncSection;
     };
 
     explicit SettingsPanel(AudioEngine& engineToUse, Hooks hooksToUse = {});
@@ -75,6 +77,9 @@ private:
 
     // UPDATES
     juce::TextButton updatesToggle, checkNowButton{"CHECK NOW"};
+
+    // SYNC WITH PHONE / SYNC WITH PC (built by SyncController.h)
+    std::unique_ptr<juce::Component> syncSection;
 
     // ADVANCED (folded)
     juce::TextButton advancedButton;
