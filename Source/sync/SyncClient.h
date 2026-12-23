@@ -43,6 +43,14 @@ namespace Sync
         bool newCode = false;
     };
 
+    /** A request body: memory, or a file streamed from disk. */
+    struct RequestBody
+    {
+        const juce::MemoryBlock* memory = nullptr;
+        juce::File file;               // streamed when set
+        juce::String fileSha;          // sha256 of the file (hashed before sending)
+    };
+
     class Client
     {
     public:
@@ -100,12 +108,7 @@ namespace Sync
             juce::String sha;
         };
 
-        struct Body
-        {
-            const juce::MemoryBlock* memory = nullptr;
-            juce::File file;               // streamed when set
-            juce::String fileSha;          // sha256 of the file (hashed before sending)
-        };
+        using Body = RequestBody;
 
         static juce::String fileTarget(const juce::String& p) { return "/file?p=" + Http::uriEncode(p); }
 

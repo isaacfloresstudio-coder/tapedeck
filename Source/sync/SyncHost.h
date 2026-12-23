@@ -235,7 +235,7 @@ namespace Sync
                 rq.tmp = juce::File(target.getFullPathName() + ".sync-tmp");
                 rq.tmp.deleteFile();
                 out = std::make_unique<juce::FileOutputStream>(rq.tmp);
-                if (!out->openedOk()) { out.reset(); rq.tmp = {}; send(s, rq, error(500, "cant_write")); return; }
+                if (!out->openedOk()) { out.reset(); rq.tmp = juce::File(); send(s, rq, error(500, "cant_write")); return; }
             }
             else if (length > JSON_BODY_MAX) { send(s, rq, error(413, "too_large")); return; }
             auto feed = [&](const void* d, size_t n) -> bool
@@ -362,7 +362,7 @@ namespace Sync
             const juce::ScopedLock sl(opLock);
             if (!ifOk(rq, rel)) return json(409, obj({ { "error", "changed" }, { "current", currentSha(rel) } }));
             if (!replaceWith(rq.tmp, fileAt(root, rel))) return error(500, "cant_replace");
-            rq.tmp = {};
+            rq.tmp = juce::File();
             noteChanged(rq.peerId, rel);
             return json(200, obj({ { "sha256", currentSha(rel) } }));
         }

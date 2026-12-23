@@ -942,6 +942,17 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
             return;
         }
+        // --ui-sync-host=... / --ui-sync-client=...: interop runs against TrainLog's GDScript engine
+        // (tools/sync_interop_note.md). Both block until done, then quit.
+        if (arg.startsWith("--ui-sync-host=") || arg.startsWith("--ui-sync-client="))
+        {
+            const auto v = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            const auto result = arg.startsWith("--ui-sync-host=") ? Sync::SelfTest::runHost(v) : Sync::SelfTest::runClient(v);
+            std::fprintf(stdout, "SYNC_TOOL %s\n", result.toRawUTF8());
+            std::fflush(stdout);
+            juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
+            return;
+        }
         // --ui-bleed-selftest=<dir>: BleedRemoval on synthetic files (a known leak, and none).
         if (arg.startsWith("--ui-bleed-selftest="))
         {

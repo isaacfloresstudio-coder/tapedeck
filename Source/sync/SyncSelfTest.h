@@ -471,6 +471,70 @@ namespace Sync::SelfTest
         host.stop();
     }
 
+    // ------------------------------------------------------------------ interop tools (tools/sync_interop_note.md)
+    /** --ui-sync-host=<library>|<state dir>|<code>|<port>|<stop file>: runs a TapeDeck host on
+        127.0.0.1 with a known pairing code until <stop file> exists (max 10 min). Prints
+        SYNC_HOST_READY <port>. For running TrainLog's GDScript client against TapeDeck. */
+    inline juce::String runHost(const juce::String& arg)
+    {
+        auto f = juce::StringArray::fromTokens(arg, "|", "");
+        if (f.size() < 5) return "usage: <library>|<state dir>|<code>|<port>|<stop file>";
+        const juce::File lib(f[0]), state(f[1]), stop(f[4]);
+        lib.createDirectory();
+        Pairing pairing(state.getChildFile("sync_pairs.json"), state.getChildFile("sync_device.json"), "TapeDeck PC");
+        Host host;
+        host.setup(lib, pairing);
+        host.discoveryPort = -1;
+        host.onRequest = [](const juce::String& m, const juce::String& t, int st)
+        { std::fprintf(stdout, "HOST %s %s -> %d\n", m.toRawUTF8(), t.toRawUTF8(), st); std::fflush(stdout); };
+        if (!host.start(f[3].getIntValue(), "127.0.0.1")) return "can't listen";
+        pairing.setCodeForTest(f[2]);
+        std::fprintf(stdout, "SYNC_HOST_READY %d\n", host.port());
+        std::fflush(stdout);
+        const auto t0 = juce::Time::getMillisecondCounter();
+        while (!stop.existsAsFile() && juce::Time::getMillisecondCounter() - t0 < 600000u)
+            juce::Thread::sleep(100);
+        host.stop();
+        return "stopped";
+    }
+
+    inline juce::String resultJson(const SyncResult& r)
+    {
+        return juce::JSON::toString(obj({ { "ok", r.ok }, { "up", r.up }, { "down", r.down }, { "deleted", r.deleted }, { "merged", r.merged },
+                                          { "conflicts", r.conflicts }, { "error", r.error }, { "message", r.message } }), true);
+    }
+
+    /** --ui-sync-client=<library>|<state dir>|<host>|<port>|<code>|<mode>|<result file>[|<edit rel>]:
+        pairs with a host (TrainLog's GDScript SyncHost, or TapeDeck's), syncs with <mode>, then (if
+        given) appends a line to <edit rel> and syncs again. Writes one JSON line per step. */
+    inline juce::String runClient(const juce::String& arg)
+    {
+        auto f = juce::StringArray::fromTokens(arg, "|", "");
+        if (f.size() < 7) return "usage: <library>|<state dir>|<host>|<port>|<code>|<mode>|<result file>[|<edit rel>]";
+        const juce::File lib(f[0]), state(f[1]), out(f[6]);
+        lib.createDirectory();
+        Pairing pairing(state.getChildFile("sync_pairs.json"), state.getChildFile("sync_device.json"), "TapeDeck Phone");
+        Client client;
+        client.setup(lib, pairing);
+        juce::StringArray lines;
+        const auto pr = client.pair(f[2], f[3].getIntValue(), f[4]);
+        lines.add(juce::JSON::toString(obj({ { "step", "pair" }, { "ok", pr.ok }, { "error", pr.error }, { "peer", pr.peerId }, { "name", pr.name } }), true));
+        if (pr.ok)
+        {
+            auto r = client.sync(f[2], f[3].getIntValue(), pr.peerId, f[5]);
+            lines.add("{\"step\":\"sync1\",\"result\":" + resultJson(r) + "}");
+            if (f.size() > 7 && r.ok)
+            {
+                const auto edit = lib.getChildFile(f[7]);
+                edit.appendText("\nedited on the TapeDeck client\n");
+                r = client.sync(f[2], f[3].getIntValue(), pr.peerId);
+                lines.add("{\"step\":\"sync2\",\"result\":" + resultJson(r) + "}");
+            }
+        }
+        out.replaceWithText(lines.joinIntoString("\n") + "\n");
+        return lines.joinIntoString(" ");
+    }
+
     inline juce::File findVectors()
     {
         auto d = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
