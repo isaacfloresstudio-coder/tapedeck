@@ -423,7 +423,7 @@ namespace Sync::SelfTest
             rep.check("PC recording: its files untouched", pc.getChildFile("First Light/Song 01/song.dawproj").loadFileAsString() == pcBefore);
             pcBusy = false;
             std::atomic<int> manifestRequests { 0 };
-            host.onRequestStarted = [&manifestRequests](const juce::String&, const juce::String& path) { if (path == "/manifest") ++manifestRequests; };
+            host.onRequestStarted = [&manifestRequests](const juce::String&, const juce::String& target) { if (target.startsWith("/manifest")) ++manifestRequests; };
             r = client.syncPaired({}, {}, { "127.0.0.1" });
             host.onRequestStarted = nullptr;
             host.isBusy = nullptr;

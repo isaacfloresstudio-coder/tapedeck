@@ -9,6 +9,7 @@
 #include "DawExport.h"
 #include "BleedRemoval.h"
 #include "sync/SyncSelfTest.h"
+#include "SyncUiSelfTest.h"
 #include "Theme.h"
 #include "SettingsPanel.h"
 #include "ConsoleLookAndFeel.h"
@@ -344,6 +345,7 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
+    sync.reset(); // the sync host's threads ask the engine whether it's busy: stop them first
     juce::Desktop::getInstance().removeFocusChangeListener(this);
     closeFx();
 
@@ -942,6 +944,25 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
             return;
         }
+        // --ui-sync-ui-selftest=<dir>: the sync screens' logic with a PC and a phone controller in
+        // this process on 127.0.0.1 (pair, first-sync choice, busy, conflicts + markers, cancel);
+        // writes <dir>/ui_result.txt and PNGs of the screens in <dir>/shots, prints PASS/FAIL, quits.
+        if (arg.startsWith("--ui-sync-ui-selftest="))
+        {
+            SyncUiSelfTest::start(juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted()), &getLookAndFeel());
+            return;
+        }
+        // --ui-sync-state=<dir> (pair/device files; test runs default to a temp folder, never
+        // %APPDATA%), --ui-sync-name=<device name>, --ui-sync-busy (pretend TapeDeck is playing).
+        if (arg.startsWith("--ui-sync-state="))
+        {
+            syncOptions.stateDir = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            syncStateOverridden = true;
+        }
+        if (arg.startsWith("--ui-sync-name="))
+            syncOptions.deviceName = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+        if (arg == "--ui-sync-busy")
+            syncFakeBusy = true;
         // --ui-sync-host=... / --ui-sync-client=...: interop runs against TrainLog's GDScript engine
         // (tools/sync_interop_note.md). Both block until done, then quit.
         if (arg.startsWith("--ui-sync-host=") || arg.startsWith("--ui-sync-client="))
@@ -1254,6 +1275,31 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
         {
             const juce::File target(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
             juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this), target] { if (sp) sp->moveLibraryTo(target); });
+        }
+    }
+
+    // Wi-Fi sync: the PC's host (listens while a phone is paired and "keep sync on" is on) or the
+    // phone's client. Test runs keep it to 127.0.0.1 and a temp state folder.
+    startSync();
+    for (auto& arg : args)
+    {
+        if (arg == "--ui-sync-pairing" && sync != nullptr && !sync->isPhone())
+            sync->openPairing();
+        // --ui-sync-page=<pair|code|codewrong|first|progress|result|error|busy>: a phone sync screen
+        // with made-up content (for --ui-snapshot in the touch preview build).
+        if (arg.startsWith("--ui-sync-page=") && sync != nullptr)
+        {
+            const auto which = arg.fromFirstOccurrenceOf("=", false, false);
+            juce::Timer::callAfterDelay(300, [sp = juce::Component::SafePointer<MainComponent>(this), which]
+            {
+                if (sp != nullptr && sp->sync != nullptr) sp->sync->showPageForShot(which);
+            });
+        }
+        // --ui-sync-flash=<text>: the toast (snapshots).
+        if (arg.startsWith("--ui-sync-flash="))
+        {
+            const auto text = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
+            juce::Timer::callAfterDelay(600, [sp = juce::Component::SafePointer<MainComponent>(this), text] { if (sp) sp->flash(text, 10000); });
         }
     }
 
@@ -1613,6 +1659,11 @@ void MainComponent::configureSettings(SettingsPanel::Hooks& h)
         h.getAssociation = [sp] { return sp != nullptr && sp->associationOn(); };
         h.setAssociation = [sp](bool on) { if (sp != nullptr) sp->setAssociationOn(on); };
     }
+    h.makeSyncSection = [sp]() -> std::unique_ptr<juce::Component>
+    {
+        if (sp == nullptr || sp->sync == nullptr) return {};
+        return std::make_unique<SyncSettingsSection>(*sp->sync);
+    };
 }
 
 bool MainComponent::associationOn()
@@ -2467,6 +2518,8 @@ void MainComponent::useLibraryFolder(const juce::File& folder)
     libraryRoot.createDirectory();
     if (library != nullptr)
         library->setRoot(libraryRoot);
+    if (sync != nullptr)
+        sync->setLibraryRoot(libraryRoot);   // sync follows the library
     saveSettings();
     setStatus("Library: " + libraryRoot.getFullPathName());
 }
@@ -2603,16 +2656,37 @@ void MainComponent::showMobileSheet(const juce::String& title, std::unique_ptr<j
     closeFx();
     if (menuSheet != nullptr)
         toggleTouchMenu();
+    retireMobileSheet(); // (a sheet replaced from one of its own buttons isn't deleted mid-click)
     mobileSheet = std::make_unique<MobileSheet>(title, std::move(content));
     mobileSheet->onClose = [this] { juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp != nullptr) sp->closeMobileSheet(); }); };
     mobileSheet->setBounds(getLocalBounds());
     addAndMakeVisible(*mobileSheet);
     mobileSheet->toFront(true);
+    if (toast != nullptr && toast->isVisible())
+        toast->toFront(false);
 }
 
 void MainComponent::closeMobileSheet()
 {
     mobileSheet.reset();
+}
+
+void MainComponent::retireMobileSheet()
+{
+    if (mobileSheet == nullptr)
+        return;
+    mobileSheet->setVisible(false);
+    removeChildComponent(mobileSheet.get());
+    retiredSheets.push_back(std::move(mobileSheet));
+    juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp != nullptr) sp->retiredSheets.clear(); });
+}
+
+void MainComponent::flash(const juce::String& text, int ms)
+{
+    if (toast == nullptr)
+        toast = std::make_unique<SyncUI::Toast>();
+    toast->show(*this, text, ms);
+    setStatus(text);
 }
 
 void MainComponent::placeAboveKeyboard(juce::Component& dialog)
@@ -2638,7 +2712,9 @@ bool MainComponent::handleBackButton()
     }
     if (mobileSheet != nullptr)
     {
-        closeMobileSheet();
+        // (the sheet's own CLOSE: a running sync is cancelled rather than hidden)
+        if (mobileSheet->onClose) mobileSheet->onClose();
+        else closeMobileSheet();
         return true;
     }
     if (library != nullptr && library->isVisible() && library->handleBack())
@@ -3534,6 +3610,7 @@ void MainComponent::showLibrary()
             };
             self.library->placeDialog = [sp](juce::Component& c) { if (sp) sp->placeAboveKeyboard(c); };
             self.addChildComponent(*self.library);
+            self.configureLibrarySync();
         }
         else
             self.library->reload();
@@ -4347,4 +4424,163 @@ void MainComponent::menuItemSelected(int menuItemID, int)
         case 50: aboutClicked(); break;
         default: break;
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Wi-Fi sync (SyncController.h)
+
+void MainComponent::startSync()
+{
+    sync.reset();
+    if (uiTestMode)
+    {
+        // Tests and screenshots: never the real pair files or the network.
+        if (!syncStateOverridden)
+            syncOptions.stateDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("TapeDeck UI test").getChildFile("sync-state");
+        syncOptions.bind = "127.0.0.1";
+        syncOptions.port = 0;
+        syncOptions.discoveryPort = Pixel::touchUi ? 47899 : -1;   // (a phone screenshot run asks nobody)
+        syncOptions.discoveryBind = "127.0.0.1";
+        syncOptions.discoveryTargets = { "127.0.0.1" };
+    }
+    juce::Component::SafePointer<MainComponent> sp(this);
+    auto* eng = &engine;
+    const bool* fakeBusy = &syncFakeBusy;
+    SyncController::Hooks h;
+    h.transportBusy = [eng, fakeBusy] { return *fakeBusy || eng->isRecording() || eng->isPlaying(); };   // any thread (atomics)
+    h.openSongFile = [sp] { return sp != nullptr ? sp->currentSongFile : juce::File(); };
+    h.openSongDirty = [sp] { return sp != nullptr && sp->currentSongFile != juce::File() && sp->sessionIsDirty(); };
+    h.saveOpenSong = [sp] { if (sp != nullptr) sp->saveCurrentSong(); };
+    h.releaseOpenSong = [sp]
+    {
+        if (sp == nullptr || sp->currentSongFile == juce::File()) return;
+        const bool libraryShown = sp->library != nullptr && sp->library->isVisible();
+        sp->releaseBookIfOpen(sp->currentSongFile.getParentDirectory().getParentDirectory());
+        if (libraryShown) sp->library->setVisible(true);
+    };
+    h.reopenSong = [sp](const juce::File& f) { if (sp != nullptr) sp->reopenSongFile(f); };
+    h.applyIncoming = [sp](const juce::StringArray& changed) { if (sp != nullptr) sp->syncApplied(changed); };
+    h.flash = [sp](const juce::String& t, int ms) { if (sp != nullptr) sp->flash(t, ms); };
+    h.showPage = [sp](const juce::String& title, std::unique_ptr<juce::Component> c, std::function<void()> onClose)
+    {
+        if (sp == nullptr) return;
+        sp->showMobileSheet(title, std::move(c));
+        sp->mobileSheet->onClose = [sp, onClose]
+        {
+            juce::MessageManager::callAsync([sp, onClose] { if (sp != nullptr && onClose) onClose(); });
+        };
+    };
+    h.closePage = [sp] { if (sp != nullptr) sp->retireMobileSheet(); };
+    h.getKeepOn = [sp]
+    {
+        if (sp == nullptr) return true;
+        if (sp->uiTestMode) return sp->syncKeepOnTest;
+        auto* s = sp->appProperties.getUserSettings();
+        return s == nullptr || s->getBoolValue("syncKeepOn", true);
+    };
+    h.setKeepOn = [sp](bool on)
+    {
+        if (sp == nullptr) return;
+        if (sp->uiTestMode) { sp->syncKeepOnTest = on; return; }
+        if (auto* s = sp->appProperties.getUserSettings())
+        {
+            s->setValue("syncKeepOn", on);
+            s->saveIfNeeded();
+        }
+    };
+    h.showBook = [sp](const juce::String& folder)
+    {
+        if (sp == nullptr) return;
+        sp->showLibrary();
+        if (sp->library != nullptr) sp->library->selectBookFolder(folder);
+    };
+    sync = std::make_unique<SyncController>(Pixel::touchUi ? SyncController::Role::client : SyncController::Role::host,
+                                            libraryRoot, std::move(h), syncOptions);
+    configureLibrarySync();
+}
+
+void MainComponent::configureLibrarySync()
+{
+    if (library == nullptr || sync == nullptr)
+        return;
+    juce::Component::SafePointer<MainComponent> sp(this);
+    if (sync->isPhone())
+    {
+        library->onSync = [sp] { if (sp != nullptr && sp->sync != nullptr) sp->sync->syncTap(); };
+        library->syncEnabled = [sp] { return sp != nullptr && sp->sync != nullptr && sp->sync->canSync(); };
+    }
+    library->syncText = [sp] { return sp != nullptr && sp->sync != nullptr ? sp->sync->footerText() : juce::String(); };
+    library->conflictWords = [sp](const Sync::Conflicts::Group& g)
+    {
+        return sp != nullptr && sp->sync != nullptr ? sp->sync->conflictWords(g) : Sync::Conflicts::Words{};
+    };
+    library->onResolveConflict = [sp](const Library::Book& b, int song, bool useTheirs)
+    {
+        if (sp == nullptr || sp->sync == nullptr) return;
+        const auto folder = b.songFolder(song);
+        const auto bookId = b.id;
+        sp->sync->resolve(folder, useTheirs);
+        if (sp->library != nullptr) sp->library->reload(bookId);
+    };
+    library->syncChanged();
+}
+
+void MainComponent::syncApplied(const juce::StringArray& changedPaths)
+{
+    if (library != nullptr)
+        library->reload();
+    if (currentSongFile == juce::File() || !currentSongFile.isAChildOf(libraryRoot))
+        return;
+    // The open song: reload it if any of its files changed (it was saved before the sync, so
+    // there's nothing unsaved to lose; a version that landed over unsaved edits is a conflict copy).
+    const auto rel = currentSongFile.getRelativePathFrom(libraryRoot).replaceCharacter('\\', '/');
+    const auto dir = rel.upToLastOccurrenceOf("/", true, false);
+    bool touched = false;
+    for (auto& p : changedPaths)
+        if (p == rel || (p.startsWith(dir) && !p.contains(" (conflict ")))
+            touched = true;
+    if (!touched)
+        return;
+    if (!currentSongFile.existsAsFile())
+    {
+        const auto title = currentSongTitle;
+        const bool libraryShown = library != nullptr && library->isVisible();
+        releaseBookIfOpen(currentSongFile.getParentDirectory().getParentDirectory());
+        if (libraryShown) library->setVisible(true);
+        flash("\"" + title + "\" was deleted on the other side. It's kept in .backups/sync-deleted in the library folder.", 6000);
+        return;
+    }
+    if (sessionIsDirty())
+        saveCurrentSong();
+    const auto title = currentSongTitle;
+    reopenSongFile(currentSongFile);
+    setStatus("Reloaded " + title + ": it changed on the other side");
+}
+
+void MainComponent::reopenSongFile(const juce::File& songFile)
+{
+    Library::Book book;
+    if (!Library::loadBook(songFile.getParentDirectory().getParentDirectory(), book))
+        return;
+    for (int i = 0; i < (int) book.songs.size(); ++i)
+        if (book.songProject(i) == songFile)
+        {
+            const bool libraryShown = library != nullptr && library->isVisible();
+            if (currentSongFile == songFile)
+            {
+                // load it fresh from disk (openLibrarySong skips the song that's already open)
+                currentSongFile = juce::File();
+                markPersisted();
+            }
+            openLibrarySong(book, i);
+            if (libraryShown && library != nullptr)
+            {
+                library->setCanGoBack(true, currentSongTitle);
+                library->setVisible(true);
+                library->toFront(false);
+                if (mobileSheet != nullptr) mobileSheet->toFront(false);
+                if (toast != nullptr && toast->isVisible()) toast->toFront(false);
+            }
+            return;
+        }
 }

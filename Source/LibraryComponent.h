@@ -4,6 +4,7 @@
 #include "Library.h"
 #include "PixelUI.h"
 #include "Theme.h"
+#include "sync/SyncConflicts.h"
 #include <functional>
 
 /**
@@ -20,7 +21,7 @@
  *
  * Owns no audio: opening, sending and importing are callbacks to MainComponent.
  */
-class LibraryComponent : public juce::Component
+class LibraryComponent : public juce::Component, private juce::Timer
 {
 public:
     std::function<void(const Library::Book&, int songIndex)> onOpenSong;
@@ -34,7 +35,45 @@ public:
     // A song's tempo / time signature is about to change / has changed (from its tag).
     std::function<void(const Library::Book&, int songIndex)> onSongFeelChanging, onSongFeelChanged;
     std::function<void(juce::Component&)> placeDialog;
+    // Wi-Fi sync (SyncController): the phone's SYNC button, the footer's "phone synced 2 min ago",
+    // and conflict copies on song rows (CONFLICT marker; KEEP MINE / USE <PEER>'S VERSION).
+    std::function<void()> onSync;                 // set = SYNC shows in the top bar (phones)
+    std::function<bool()> syncEnabled;            // false while recording / playing / syncing
+    std::function<juce::String()> syncText;
+    std::function<Sync::Conflicts::Words(const Sync::Conflicts::Group&)> conflictWords;
+    std::function<void(const Library::Book&, int songIndex, bool useTheirs)> onResolveConflict;
 
+    /** Call after setting onSync / syncText (shows SYNC, starts the footer's refresh). */
+    void syncChanged()
+    {
+        syncButton.setVisible((bool) onSync);
+        syncButton.setEnabled(!syncEnabled || syncEnabled());
+        shownSyncText = syncText ? syncText() : juce::String();
+        if (!isTimerRunning()) startTimer(1000);
+        resized();
+        repaint();
+    }
+
+    /** Selects the book in <root>/<folderName> (the sync result's SHOW buttons). */
+    void selectBookFolder(const juce::String& folderName)
+    {
+        for (int i = 0; i < (int) books.size(); ++i)
+            if (books[(size_t) i].folder.getFileName() == folderName)
+                select(i);
+    }
+
+    /** Test hook: conflict copies counted on the selected book's song rows. */
+    int conflictMarkersShown() const
+    {
+        int n = 0;
+        for (auto* r : panel.songRows) n += r->conflicts > 0 ? 1 : 0;
+        return n;
+    }
+    juce::String selectedBookTitle() const { return selected >= 0 && selected < (int) books.size() ? books[(size_t) selected].title : juce::String(); }
+    bool syncButtonShown() const { return syncButton.isVisible(); }
+    bool syncButtonEnabled() const { return syncButton.isEnabled(); }
+    juce::Rectangle<int> syncButtonBounds() const { return syncButton.getBounds(); }
+    juce::String footerSyncText() const { return shownSyncText; }
     LibraryComponent(juce::File libraryRoot, juce::File looseProjectsFolder)
         : root(std::move(libraryRoot)), looseFolder(std::move(looseProjectsFolder))
     {
@@ -59,6 +98,9 @@ public:
         setup(settingsButton, "SETTINGS", [this] { if (onSettings) onSettings(); });
         setup(aboutButton, "?", [this] { if (onAbout) onAbout(); });
         aboutButton.setTooltip("About TapeDeck / licences");
+        setup(syncButton, "SYNC", [this] { if (onSync) onSync(); });
+        syncButton.setTooltip("Sync this library with TapeDeck on your PC, over Wi-Fi");
+        syncButton.setVisible(false);
         setup(backButton, "< BACK TO SONG", [this] { if (onBackToSong) onBackToSong(); });
         backButton.setVisible(false);
         setup(openFolderButton, "OPEN FOLDER", [this] { if (onOpenFolder) onOpenFolder(); });
@@ -189,6 +231,15 @@ public:
         g.setColour(Theme::ink);
         g.fillRect(foot.removeFromTop(Pixel::line));
         foot = foot.reduced(12, 0).withRight(openFolderButton.isVisible() ? openFolderButton.getX() - 10 : foot.getRight() - 12);
+        if (shownSyncText.isNotEmpty())
+        {
+            // "phone synced 2 min ago" / "last synced ...": right end of the footer
+            const auto f = Pixel::uiFont(11.0f, false);
+            const int w = juce::jmin(foot.getWidth() / 2, juce::GlyphArrangement::getStringWidthInt(f, shownSyncText) + 20);
+            g.setColour(Theme::goldPale);
+            g.setFont(f);
+            g.drawText(shownSyncText, foot.removeFromRight(w), juce::Justification::centredRight, true);
+        }
         g.setColour(Theme::goldLight);
         g.setFont(Pixel::displayFont(8.0f));
         const int labelW = juce::GlyphArrangement::getStringWidthInt(Pixel::displayFont(8.0f), "SAVED IN") + 12;
@@ -216,9 +267,12 @@ public:
         auto place = [&right](juce::Component& c, int w) { c.setBounds(right.removeFromRight(w)); right.removeFromRight(6); };
         if (twoRows)
         {
-            // Three equal buttons across the second row (new books: the + slot on the shelf).
-            const int gap = 6, w = (bar.getWidth() - 2 * gap) / 3;
-            for (auto* b : {&importButton, &sendButton, &settingsButton})
+            // Equal buttons across the second row (new books: the + slot on the shelf).
+            std::vector<juce::Component*> row { &importButton, &sendButton };
+            if (syncButton.isVisible()) row.push_back(&syncButton);
+            row.push_back(&settingsButton);
+            const int gap = 6, n = (int) row.size(), w = (bar.getWidth() - (n - 1) * gap) / n;
+            for (auto* b : row)
             {
                 b->setBounds(bar.removeFromLeft(w));
                 bar.removeFromLeft(gap);
@@ -236,6 +290,8 @@ public:
         {
         place(aboutButton, 44);
         place(settingsButton, narrow ? 92 : 104);
+        if (syncButton.isVisible())
+            place(syncButton, narrow ? 76 : 88);   // phones: >= 44 px tall (the bar row)
         right.removeFromRight(8);
         place(sendButton, narrow ? 68 : 80);
         place(importButton, narrow ? 80 : 96);
@@ -283,7 +339,17 @@ private:
     juce::Array<juce::File> looseFiles;
     int selected = -1;
     juce::Rectangle<int> titleBounds;
-    juce::TextButton importButton, sendButton, settingsButton, aboutButton, backButton;
+    juce::TextButton importButton, sendButton, settingsButton, aboutButton, backButton, syncButton;
+    juce::String shownSyncText;
+
+    void timerCallback() override
+    {
+        // the footer's "2 min ago" ages; SYNC is off while recording / playing / syncing
+        const bool enabled = !syncEnabled || syncEnabled();
+        if (syncButton.isEnabled() != enabled) syncButton.setEnabled(enabled);
+        const auto t = syncText ? syncText() : juce::String();
+        if (t != shownSyncText) { shownSyncText = t; repaint(footerBounds); }
+    }
 
     int looseIndex() const { return (int) books.size(); } // the grey "loose projects" book
     bool looseSelected() const { return selected == looseIndex() && !looseFiles.isEmpty(); }
@@ -472,8 +538,9 @@ private:
     {
         juce::String number, title, detail, feel;
         bool empty = false, feelDiffers = false, locked = false;
+        int conflicts = 0;   // conflict copies in this song's folder (Wi-Fi sync)
         std::function<void()> onTap, onMenu, onFeel;
-        juce::Rectangle<int> feelBounds;
+        juce::Rectangle<int> feelBounds, conflictBounds;
         SongRow() : juce::Button("song") {}
 
         static void drawLock(juce::Graphics& g, juce::Rectangle<int> r, juce::Colour c)
@@ -495,6 +562,14 @@ private:
             // The tempo tag is tapped: 44 px tall on touch (rows are 56 there).
             feelBounds = getLocalBounds().reduced(10, 0).withTrimmedRight(Pixel::touchUi ? 84 : 96).removeFromRight(w)
                              .withSizeKeepingCentre(Pixel::touchUi ? juce::jmax(w, 64) : w, Pixel::touchUi ? 44 : 26);
+            conflictBounds = {};
+            if (conflicts > 0)
+            {
+                // a small red CONFLICT tag left of the tempo tag; tap it (touch: 44 px) for the choice
+                const int cw = juce::GlyphArrangement::getStringWidthInt(font, "CONFLICT") + 16;
+                conflictBounds = juce::Rectangle<int>(feelBounds.getX() - 8 - cw, 0, cw, getHeight())
+                                     .withSizeKeepingCentre(cw, Pixel::touchUi ? 44 : 22);
+            }
         }
 
         void paintButton(juce::Graphics& g, bool over, bool down) override
@@ -523,13 +598,22 @@ private:
                 g.drawText(feel, tag, juce::Justification::centred, false);
                 r.setRight(feelBounds.getX() - 8);
             }
+            if (!conflictBounds.isEmpty())
+            {
+                Pixel::box(g, conflictBounds.withSizeKeepingCentre(conflictBounds.getWidth(), 22), Theme::rec);
+                g.setColour(Theme::textOnWood);
+                g.setFont(Pixel::displayFont(8.0f));
+                g.drawText("CONFLICT", conflictBounds, juce::Justification::centred, false);
+                r.setRight(conflictBounds.getX() - 8);
+            }
             g.setColour(empty ? Theme::inkMuted : Theme::inkHeading);
             g.setFont(Pixel::uiFont(14.0f));
             g.drawText(title, r, juce::Justification::centredLeft, true);
         }
         void mouseUp(const juce::MouseEvent& e) override
         {
-            if (e.mods.isPopupMenu() || Pixel::isLongPress(e))
+            if (e.mods.isPopupMenu() || Pixel::isLongPress(e)
+                || (!conflictBounds.isEmpty() && conflictBounds.expanded(4).contains(e.getMouseDownPosition()) && e.mouseWasClicked()))
             {
                 setState(juce::Button::buttonNormal);
                 if (onMenu) onMenu();
@@ -599,6 +683,7 @@ private:
                     row->feel = juce::String(juce::roundToInt(b->songTempo(i))) + "  " + juce::String(b->songBeats(i)) + "/" + juce::String(b->songUnit(i));
                     row->feelDiffers = b->songFeelDiffers(i);
                     row->locked = b->songHasRecordings(i);
+                    row->conflicts = Sync::Conflicts::countInSong(b->songFolder(i));
                     row->onTap = [this, i] { owner->openSelectedSong(i); };
                     row->onMenu = [this, i] { owner->songMenu(i); };
                     row->onFeel = [this, i] { owner->editSongFeel(i); };
@@ -1333,17 +1418,45 @@ private:
         });
     }
 
-    void songMenu(int index)
+public:
+    /** A song row's right-click / long-press menu (also read by the sync UI self-test). */
+    juce::PopupMenu buildSongRowMenu(int index)
     {
-        auto* b = selectedBook();
-        if (b == nullptr)
-            return;
         juce::PopupMenu menu;
+        auto* b = selectedBook();
+        if (b == nullptr || !juce::isPositiveAndBelow(index, (int) b->songs.size()))
+            return menu;
+        // Wi-Fi sync kept two versions of this song: choose one (the other goes to .backups).
+        const auto conflictGroups = Sync::Conflicts::scanSong(b->songFolder(index));
+        if (!conflictGroups.empty() && conflictWords && onResolveConflict)
+        {
+            const auto words = conflictWords(conflictGroups.front());
+            menu.addSectionHeader("CHANGED ON BOTH (" + conflictGroups.front().date + ")");
+            menu.addItem(20, words.keep);
+            menu.addItem(21, words.use);
+            menu.addSeparator();
+        }
         menu.addItem(1, "Open");
         menu.addItem(2, "Rename song");
         menu.addItem(5, "Tempo / time signature...");
         menu.addItem(3, "Send this song", b->songHasContent(index));
         menu.addItem(4, "Remove song", b->songs.size() > 1);
+        return menu;
+    }
+    /** Test hook: what picking KEEP MINE (20) / USE <PEER>'S VERSION (21) on a song row does. */
+    void testPickConflictChoice(int index, bool useTheirs)
+    {
+        if (auto* b = selectedBook(); b != nullptr && onResolveConflict && juce::isPositiveAndBelow(index, (int) b->songs.size()))
+            onResolveConflict(*b, index, useTheirs);
+    }
+private:
+
+    void songMenu(int index)
+    {
+        auto* b = selectedBook();
+        if (b == nullptr)
+            return;
+        auto menu = buildSongRowMenu(index);
         const auto id = b->id;
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(panel.songRows[index]),
                            [sp = juce::Component::SafePointer<LibraryComponent>(this), id, index](int result)
@@ -1352,6 +1465,7 @@ private:
             auto* book = sp->selectedBook();
             if (book == nullptr || book->id != id || index >= (int) book->songs.size()) return;
             if (result == 1) sp->openSelectedSong(index);
+            if ((result == 20 || result == 21) && sp->onResolveConflict) sp->onResolveConflict(*book, index, result == 21);
             if (result == 5) sp->editSongFeel(index);
             if (result == 3) sp->sendSelected(index);
             if (result == 2)

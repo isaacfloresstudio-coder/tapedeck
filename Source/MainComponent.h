@@ -18,6 +18,7 @@
 #include "SettingsPanel.h"
 #include "FileAssociation.h"
 #include "LyricsSheet.h"
+#include "SyncController.h"
 #include <vector>
 
 /**
@@ -322,6 +323,22 @@ private:
     int recoveryAttempts = 0;
     void showMobileSheet(const juce::String& title, std::unique_ptr<juce::Component> content);
     void closeMobileSheet();
+    // Sheets closed from inside one of their own buttons are deleted a moment later, not mid-click.
+    std::vector<std::unique_ptr<MobileSheet>> retiredSheets;
+    void retireMobileSheet();
+
+    // ---- Wi-Fi sync (SyncController.h): PC = host (Settings > SYNC WITH PHONE), phone = SYNC.
+    std::unique_ptr<SyncController> sync;
+    SyncController::Options syncOptions;   // --ui-sync-* overrides (tests keep to 127.0.0.1)
+    bool syncStateOverridden = false;
+    bool syncKeepOnTest = true;            // test runs: the keep-sync-on choice, never saved
+    bool syncFakeBusy = false;             // --ui-sync-busy (screenshots of the "busy" states)
+    std::unique_ptr<SyncUI::Toast> toast;
+    void startSync();
+    void configureLibrarySync();
+    void syncApplied(const juce::StringArray& changedPaths);
+    void reopenSongFile(const juce::File& songFile);
+    void flash(const juce::String& text, int ms = 3000);
     void aboutClicked();
     /** Touch: lift a text-entry AlertWindow into the top of the screen, clear of the keyboard. */
     void placeAboveKeyboard(juce::Component& dialog);

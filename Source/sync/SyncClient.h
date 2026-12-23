@@ -224,6 +224,7 @@ namespace Sync
         /** Pairs with the PC at host:port using the code it shows (generates the RSA key: ~1 s). */
         PairResult pair(const juce::String& hostIp, int hostPort, const juce::String& code)
         {
+            cancelled = false;
             host = hostIp;
             port = hostPort;
             const auto begin = Pairing::clientBegin();
@@ -262,6 +263,7 @@ namespace Sync
         /** The one tap: finds the paired PC (broadcast, then its last known address) and syncs. */
         SyncResult syncPaired(juce::String peerId = {}, const juce::String& firstMode = {}, const juce::StringArray& targets = { "255.255.255.255" })
         {
+            cancelled = false;   // (a CANCEL of the last sync doesn't stop this one finding the PC)
             const auto all = pairing->pairs();
             if (peerId.isEmpty())
                 if (auto* o = all.getDynamicObject())

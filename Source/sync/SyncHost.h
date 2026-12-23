@@ -53,9 +53,10 @@ namespace Sync
         /** TapeDeck is recording or playing: every signed request gets 503 {"error":"busy"} (the
             phone says so in plain words; nothing is changed). Called on worker threads. */
         std::function<bool()> isBusy;
-        /** Before a signed request is handled (worker thread; may block briefly), e.g. to save the
-            open song first so the phone sees (and never overwrites) unsaved edits. */
-        std::function<void(const juce::String& method, const juce::String& path)> onRequestStarted;
+        /** Before a signed request is handled (worker thread; may block briefly), with the request
+            target as sent ("/manifest", "/file?p=..."), e.g. to save the open song first so the phone
+            sees (and never overwrites) unsaved edits, or to let go of an audio file about to be replaced. */
+        std::function<void(const juce::String& method, const juce::String& target)> onRequestStarted;
 
         /** < 0 = don't answer broadcasts. */
         int discoveryPort = DISCOVERY_PORT;
@@ -304,7 +305,7 @@ namespace Sync
             if (isAuthRoute(route))
             {
                 if (isBusy && isBusy()) return error(503, "busy");
-                if (onRequestStarted) onRequestStarted(rq.method, rq.path);
+                if (onRequestStarted) onRequestStarted(rq.method, rq.target);
             }
             const auto info = pairing->libraryInfo(root);
             if (route == "GET /hello")
