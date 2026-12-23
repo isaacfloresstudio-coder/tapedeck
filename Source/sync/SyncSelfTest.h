@@ -412,6 +412,25 @@ namespace Sync::SelfTest
                                                       && phone.getChildFile("Night EP/Song 02/audio/take1.wav").getSize() == 20044);
         rep.check("identical after conflicts", treeDiff(pc, phone).isEmpty(), treeDiff(pc, phone));
 
+        // the PC is recording / playing: 503 busy, nothing changes, then it goes through
+        {
+            std::atomic<bool> pcBusy { true };
+            host.isBusy = [&pcBusy] { return pcBusy.load(); };
+            writeSong(phone.getChildFile("First Light/Song 01"), "phone while PC records");
+            const auto pcBefore = pc.getChildFile("First Light/Song 01/song.dawproj").loadFileAsString();
+            r = client.syncPaired({}, {}, { "127.0.0.1" });
+            rep.check("PC recording: refused as pc_busy (503)", !r.ok && r.error == "pc_busy" && r.message.contains("recording or playing"), r.error + " / " + r.message);
+            rep.check("PC recording: its files untouched", pc.getChildFile("First Light/Song 01/song.dawproj").loadFileAsString() == pcBefore);
+            pcBusy = false;
+            std::atomic<int> manifestRequests { 0 };
+            host.onRequestStarted = [&manifestRequests](const juce::String&, const juce::String& path) { if (path == "/manifest") ++manifestRequests; };
+            r = client.syncPaired({}, {}, { "127.0.0.1" });
+            host.onRequestStarted = nullptr;
+            host.isBusy = nullptr;
+            rep.check("after the take: the sync goes through", r.ok && r.up == 1, r.message);
+            rep.check("request-started hook ran before the manifest", manifestRequests.load() >= 1, juce::String(manifestRequests.load()));
+        }
+
         // interrupted sync, then resume
         for (int i = 0; i < 3; ++i) writeWav(pc.getChildFile("First Light/Song 01/audio/new" + juce::String(i) + ".wav"), 30000 + i, 10 + i);
         writeWav(phone.getChildFile("First Light/Song 01/audio/phone.wav"), 31000, 20);

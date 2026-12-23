@@ -50,6 +50,12 @@ namespace Sync
         std::function<void(const juce::String& peerId, const juce::String& name)> onPaired;
         std::function<void(const juce::String& code)> onPairingCodeChanged;
         std::function<void(const juce::String& method, const juce::String& target, int status)> onRequest;
+        /** TapeDeck is recording or playing: every signed request gets 503 {"error":"busy"} (the
+            phone says so in plain words; nothing is changed). Called on worker threads. */
+        std::function<bool()> isBusy;
+        /** Before a signed request is handled (worker thread; may block briefly), e.g. to save the
+            open song first so the phone sees (and never overwrites) unsaved edits. */
+        std::function<void(const juce::String& method, const juce::String& path)> onRequestStarted;
 
         /** < 0 = don't answer broadcasts. */
         int discoveryPort = DISCOVERY_PORT;
@@ -294,6 +300,11 @@ namespace Sync
                 seenAuth[claimed] = now + (juce::uint32) ((MAX_SKEW_S * 2 + 10) * 1000);
                 rq.secret = pair["secret"].toString();
                 rq.auth = claimed;
+            }
+            if (isAuthRoute(route))
+            {
+                if (isBusy && isBusy()) return error(503, "busy");
+                if (onRequestStarted) onRequestStarted(rq.method, rq.path);
             }
             const auto info = pairing->libraryInfo(root);
             if (route == "GET /hello")
