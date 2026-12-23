@@ -341,6 +341,10 @@ MainComponent::MainComponent()
         if (safeThis != nullptr)
             safeThis->offerRecovery();
     });
+
+    // Android: ask once for All files access (after the loading screen and any recovery prompt).
+    setupAllFilesPrompt();
+    juce::Timer::callAfterDelay(1800, [safeThis] { if (safeThis != nullptr) safeThis->checkAllFilesAccess(20); });
 }
 
 MainComponent::~MainComponent()
@@ -1026,6 +1030,22 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
             return;
         }
+        // All files access tests on the desktop (AllFilesAccess.h): pretend it's off, tap ALLOW on the
+        // sheet, and have the "system page" turn it on (then the app resumes).
+        if (arg == "--ui-fake-no-all-files")
+        {
+            AllFiles::fakeState() = 1;
+            juce::Timer::callAfterDelay(300, [sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->checkAllFilesAccess(5); });
+        }
+        if (arg == "--ui-all-files-grant-on-open")
+            allFilesGrantOnOpen = true;
+        if (arg == "--ui-all-files-allow")
+            juce::Timer::callAfterDelay(900, [sp = juce::Component::SafePointer<MainComponent>(this)]
+            {
+                if (sp == nullptr || sp->mobileSheet == nullptr) return;
+                if (auto* b = dynamic_cast<juce::Button*>(SyncUI::findById(sp->mobileSheet->getContent(), "AllFilesAllow")))
+                    b->triggerClick();
+            });
         // --ui-library-root=<dir>: use another library folder (tests/screenshots).
         if (arg.startsWith("--ui-library-root="))
             libraryRoot = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
@@ -1680,6 +1700,11 @@ void MainComponent::configureSettings(SettingsPanel::Hooks& h)
         h.getAssociation = [sp] { return sp != nullptr && sp->associationOn(); };
         h.setAssociation = [sp](bool on) { if (sp != nullptr) sp->setAssociationOn(on); };
     }
+    if (AllFiles::applies())
+    {
+        h.getAllFilesAccess = [] { return AllFiles::granted(); };
+        h.allowAllFiles = [sp] { if (sp != nullptr) sp->openAllFilesSettings(); };
+    }
     h.makeSyncSection = [sp]() -> std::unique_ptr<juce::Component>
     {
         if (sp == nullptr || sp->sync == nullptr) return {};
@@ -1817,6 +1842,163 @@ namespace
     }
 }
 #endif
+
+#if JUCE_ANDROID
+// AllFilesAccess.h: Environment.isExternalStorageManager() (API 30+). Below 30 there is no such
+// switch: API 29 needs nothing more, 26-28 the old WRITE_EXTERNAL_STORAGE grant.
+bool AllFiles::androidGranted()
+{
+    auto* env = juce::getEnv();
+    if (env == nullptr)
+        return true;
+    const int sdk = juce::getAndroidSDKVersion();
+    if (sdk < 30)
+        return sdk >= 29 || juce::RuntimePermissions::isGranted(juce::RuntimePermissions::writeExternalStorage);
+    juce::LocalRef<jclass> environment(env->FindClass("android/os/Environment"));
+    const auto method = environment != nullptr ? env->GetStaticMethodID(environment.get(), "isExternalStorageManager", "()Z") : nullptr;
+    if (method == nullptr)
+    {
+        env->ExceptionClear();
+        return true;
+    }
+    const bool on = env->CallStaticBooleanMethod(environment.get(), method) != JNI_FALSE;
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return true;
+    }
+    return on;
+}
+
+// Android's "All files access" page for this app (ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+// package:<us>), or the list of all apps (ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION) on phones
+// without the first. We check again in resumed().
+void AllFiles::androidOpenSettings()
+{
+    if (juce::getAndroidSDKVersion() < 30)
+    {
+        juce::RuntimePermissions::request(juce::RuntimePermissions::writeExternalStorage, [](bool) {});
+        return;
+    }
+    auto* env = juce::getEnv();
+    auto activity = juce::getCurrentActivity();
+    if (env == nullptr || activity == nullptr)
+        return;
+    juce::LocalRef<jclass> activityClass(env->GetObjectClass(activity.get()));
+    const auto getPackageName = env->GetMethodID(activityClass.get(), "getPackageName", "()Ljava/lang/String;");
+    auto package = juce::juceString((jstring) juce::LocalRef<jobject>(env->CallObjectMethod(activity.get(), getPackageName)).get());
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+    if (package.isEmpty())
+        package = "com.isaac.tapedeck";
+    juce::LocalRef<jclass> uriClass(env->FindClass("android/net/Uri"));
+    juce::LocalRef<jclass> intentClass(env->FindClass("android/content/Intent"));
+    if (uriClass == nullptr || intentClass == nullptr)
+    {
+        env->ExceptionClear();
+        return;
+    }
+    const auto parse = env->GetStaticMethodID(uriClass.get(), "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+    juce::LocalRef<jobject> uri(env->CallStaticObjectMethod(uriClass.get(), parse, juce::javaString("package:" + package).get()));
+    const auto startActivity = env->GetMethodID(activityClass.get(), "startActivity", "(Landroid/content/Intent;)V");
+    juce::LocalRef<jobject> intent(env->NewObject(intentClass.get(), env->GetMethodID(intentClass.get(), "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V"),
+                                                  juce::javaString("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION").get(), uri.get()));
+    env->CallVoidMethod(activity.get(), startActivity, intent.get());
+    if (!env->ExceptionCheck())
+        return;
+    env->ExceptionClear(); // (ActivityNotFoundException)
+    juce::LocalRef<jobject> all(env->NewObject(intentClass.get(), env->GetMethodID(intentClass.get(), "<init>", "(Ljava/lang/String;)V"),
+                                               juce::javaString("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION").get()));
+    env->CallVoidMethod(activity.get(), startActivity, all.get());
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
+#endif
+
+void MainComponent::openAllFilesSettings()
+{
+    AllFiles::openSettings();
+    // Test runs: the "system page" turns it on, then the app comes back.
+    if (allFilesGrantOnOpen && AllFiles::fakeState() == 1)
+    {
+        AllFiles::fakeState() = 2;
+        juce::Timer::callAfterDelay(300, [sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp) sp->appCameBack(); });
+    }
+}
+
+bool MainComponent::allFilesBusy() const
+{
+    return splash != nullptr || engine.isRecording() || mobileSheet != nullptr
+        || juce::Component::getCurrentlyModalComponent() != nullptr;
+}
+
+void MainComponent::setupAllFilesPrompt()
+{
+    juce::Component::SafePointer<MainComponent> sp(this);
+    AllFiles::Prompt::Hooks h;
+    h.applies = [] { return AllFiles::applies(); };
+    h.granted = [] { return AllFiles::granted(); };
+    h.getNotNow = [sp]
+    {
+        if (sp == nullptr) return true;
+        if (sp->uiTestMode) return sp->allFilesNotNowTest;
+        auto* s = sp->appProperties.getUserSettings();
+        return s != nullptr && s->getBoolValue(AllFiles::settingKey, false);
+    };
+    h.setNotNow = [sp]
+    {
+        if (sp == nullptr) return;
+        if (sp->uiTestMode) { sp->allFilesNotNowTest = true; std::cout << "ALL_FILES_NOT_NOW" << std::endl; return; }
+        if (auto* s = sp->appProperties.getUserSettings())
+        {
+            s->setValue(AllFiles::settingKey, true);
+            s->saveIfNeeded();
+        }
+    };
+    h.openSettings = [sp] { if (sp != nullptr) sp->openAllFilesSettings(); };
+    h.showSheet = [sp](std::unique_ptr<juce::Component> content)
+    {
+        if (sp == nullptr) return;
+        sp->showMobileSheet("All files access", std::move(content));
+        sp->mobileSheet->onClose = [sp]
+        {
+            juce::MessageManager::callAsync([sp]
+            {
+                if (sp == nullptr) return;
+                if (sp->allFilesPrompt != nullptr) sp->allFilesPrompt->closed();
+                sp->closeMobileSheet();
+            });
+        };
+        if (sp->uiTestMode) std::cout << "ALL_FILES_SHEET_SHOWN" << std::endl;
+    };
+    h.closeSheet = [sp](juce::Component* page)
+    {
+        if (sp != nullptr && sp->mobileSheet != nullptr && sp->mobileSheet->getContent() == page)
+            sp->retireMobileSheet();
+    };
+    h.busy = [sp] { return sp == nullptr || sp->allFilesBusy(); };
+    h.rescan = [sp]
+    {
+        if (sp == nullptr) return;
+        if (sp->library != nullptr) sp->library->reload();
+        if (sp->uiTestMode) std::cout << "ALL_FILES_RESCAN" << std::endl;
+    };
+    h.flash = [sp](const juce::String& t) { if (sp != nullptr) sp->flash(t, 4000); };
+    allFilesPrompt = std::make_unique<AllFiles::Prompt>(std::move(h));
+}
+
+void MainComponent::checkAllFilesAccess(int triesLeft)
+{
+    if (allFilesPrompt == nullptr || !AllFiles::applies())
+        return;
+    allFilesPrompt->check();
+    // Not now: the loading screen, a take, another sheet or a dialog is up. Ask a bit later.
+    if (!allFilesPrompt->isShowing() && !allFilesPrompt->declined() && !AllFiles::granted() && allFilesBusy() && triesLeft > 0)
+        juce::Timer::callAfterDelay(1000, [sp = juce::Component::SafePointer<MainComponent>(this), triesLeft]
+        {
+            if (sp != nullptr) sp->checkAllFilesAccess(triesLeft - 1);
+        });
+}
 
 void MainComponent::checkIncomingFile()
 {
@@ -2547,6 +2729,7 @@ void MainComponent::useLibraryFolder(const juce::File& folder)
 
 void MainComponent::appCameBack()
 {
+    checkAllFilesAccess(5); // back from Android's All files access page: rescan if it's on now
     checkIncomingFile(); // a .tdbook opened from Files / Quick Share while we were running
     if (!engine.isDeviceOpen() || engine.isRecording() || engine.isPlaying())
         return;
@@ -4515,6 +4698,14 @@ void MainComponent::startSync()
         sp->showLibrary();
         if (sp->library != nullptr) sp->library->selectBookFolder(folder);
     };
+    h.allFilesMissing = [] { return AllFiles::applies() && !AllFiles::granted(); };
+    h.storageProblem = [sp]() -> juce::String
+    {
+        if (sp == nullptr || !AllFiles::applies() || AllFiles::granted()) return {};
+        const auto bad = AllFiles::firstUnwritable(sp->libraryRoot);
+        return bad == juce::File() ? juce::String() : bad.getRelativePathFrom(sp->libraryRoot).replaceCharacter('\\', '/');
+    };
+    h.openAllFilesSettings = [sp] { if (sp != nullptr) sp->openAllFilesSettings(); };
     sync = std::make_unique<SyncController>(Pixel::touchUi ? SyncController::Role::client : SyncController::Role::host,
                                             libraryRoot, std::move(h), syncOptions);
     configureLibrarySync();

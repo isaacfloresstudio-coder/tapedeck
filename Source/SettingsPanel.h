@@ -10,7 +10,8 @@
  * touch: a MobileSheet). Sections:
  *   AUDIO      device picker (+ Steinberg's ASIO logo and trademark line while ASIO is chosen)
  *   RECORDING  latency offset, count-in, monitoring, click volume
- *   LIBRARY    where it's saved (CHANGE... / OPEN FOLDER), "open .tdbook files with TapeDeck"
+ *   LIBRARY    where it's saved (CHANGE... / OPEN FOLDER), "open .tdbook files with TapeDeck",
+ *              Android: All files access on/off (ALLOW opens the system page while it's off)
  *   UPDATES    the opt-in update check (desktop)
  *   ADVANCED   folded: ticks per beat, global reverb character
  * The panel sizes its own height (the device picker grows and shrinks); MainComponent wires the
@@ -32,6 +33,8 @@ public:
         std::function<bool()> getUpdateChecks;  // empty = not offered (phones)
         std::function<void(bool)> setUpdateChecks;
         std::function<void()> checkUpdatesNow;
+        std::function<bool()> getAllFilesAccess;  // empty = not offered (desktop)
+        std::function<void()> allowAllFiles;      // opens Android's All files access page
         // Wi-Fi sync: SYNC WITH PHONE (PC) / SYNC WITH PC (phone); it sizes its own height.
         std::function<std::unique_ptr<juce::Component>()> makeSyncSection;
     };
@@ -74,6 +77,8 @@ private:
     // LIBRARY
     juce::TextButton changeLibraryButton{"CHANGE..."}, openFolderButton{"OPEN FOLDER"};
     juce::TextButton associationToggle;
+    juce::TextButton allFilesAllowButton{"ALLOW"};
+    bool shownAllFiles = false;
 
     // UPDATES
     juce::TextButton updatesToggle, checkNowButton{"CHECK NOW"};

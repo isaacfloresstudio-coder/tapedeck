@@ -68,6 +68,7 @@
       <FILE id="src057" name="SyncUI.h" compile="0" resource="0" file="../Source/SyncUI.h"/>
       <FILE id="src058" name="SyncController.h" compile="0" resource="0" file="../Source/SyncController.h"/>
       <FILE id="src059" name="SyncUiSelfTest.h" compile="0" resource="0" file="../Source/SyncUiSelfTest.h"/>
+      <FILE id="src060" name="AllFilesAccess.h" compile="0" resource="0" file="../Source/AllFilesAccess.h"/>
       <FILE id="src040" name="BleedRemoval.h" compile="0" resource="0" file="../Source/BleedRemoval.h"/>
       <FILE id="src032" name="AudioPool.h" compile="0" resource="0" file="../Source/AudioPool.h"/>
       <FILE id="src033" name="ClipRender.h" compile="0" resource="0" file="../Source/ClipRender.h"/>
@@ -104,7 +105,7 @@
   </MODULES>
   <JUCEOPTIONS JUCE_USE_ANDROID_OBOE="1" JUCE_STRICT_REFCOUNTEDPOINTER="1"/>
   <EXPORTFORMATS>
-    <ANDROIDSTUDIO androidInternetNeeded="1" targetFolder="Builds/Android" androidMinimumSDK="26" androidTargetSDK="35"
+    <ANDROIDSTUDIO androidInternetNeeded="1" androidOtherPermissions="android.permission.MANAGE_EXTERNAL_STORAGE" targetFolder="Builds/Android" androidMinimumSDK="26" androidTargetSDK="35"
                    androidTheme="@style/TapeDeckTheme" androidAdditionalResourceFolders="res"
                    microphonePermissionNeeded="1" androidEnableContentSharing="1" androidScreenOrientation="unspecified"
                    bigIcon="res020" smallIcon="res021"

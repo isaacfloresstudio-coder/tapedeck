@@ -72,6 +72,13 @@ SettingsPanel::SettingsPanel(AudioEngine& engineToUse, Hooks hooksToUse)
     addChildComponent(associationToggle);
     associationToggle.setVisible((bool) hooks.getAssociation);
 
+    allFilesAllowButton.setComponentID("SettingsAllFilesAllow");
+    allFilesAllowButton.setColour(juce::TextButton::buttonColourId, Theme::goldLight);
+    allFilesAllowButton.setColour(juce::TextButton::textColourOffId, Theme::ink);
+    allFilesAllowButton.setTooltip("Opens Android's All files access page for TapeDeck");
+    allFilesAllowButton.onClick = [this] { if (hooks.allowAllFiles) hooks.allowAllFiles(); };
+    addChildComponent(allFilesAllowButton);
+
     // ---- UPDATES
     updatesToggle.setClickingTogglesState(true);
     updatesToggle.onClick = [this]
@@ -144,6 +151,8 @@ void SettingsPanel::timerCallback()
     updateCountInChips();
     if (hooks.getLibraryText && hooks.getLibraryText() != shownLibraryText)
         resized();
+    else if (hooks.getAllFilesAccess && hooks.getAllFilesAccess() != shownAllFiles)
+        resized(); // (turned on in Android's settings page while this was open)
 }
 
 SettingsPanel::~SettingsPanel()
@@ -299,6 +308,19 @@ void SettingsPanel::resized()
             associationToggle.setBounds(r.removeFromRight(90));
             note("Double-click a book from your phone to import it. Just for your Windows account.");
             y += gap;
+        }
+        if (hooks.getAllFilesAccess)
+        {
+            shownAllFiles = hooks.getAllFilesAccess();
+            auto r = row("ALL FILES ACCESS");
+            texts.push_back({r.removeFromLeft(60), shownAllFiles ? "ON" : "OFF", 3});
+            allFilesAllowButton.setVisible(!shownAllFiles);
+            if (!shownAllFiles)
+            {
+                allFilesAllowButton.setBounds(r.removeFromLeft(120));
+                note("Lets TapeDeck open, save and sync every song in Documents/TapeDeck Library, including ones made before it was reinstalled.", 2);
+                y += gap;
+            }
         }
     }
 
