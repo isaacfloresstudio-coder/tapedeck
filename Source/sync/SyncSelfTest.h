@@ -222,6 +222,10 @@ namespace Sync::SelfTest
         writeText(root.getChildFile(".backups/old/book.json"), "x");
         writeText(root.getChildFile(".sync/library.json"), "{}");
         writeText(root.getChildFile("Book/Song 01/song.dawproj.sync-tmp"), "x");
+        writeText(root.getChildFile("Book/Song 01/song.sync-tmp.dawproj"), "x");
+        writeText(root.getChildFile("Book/Song 01/song.sync-bak.dawproj"), "x");
+        rep.check("scratch name keeps the extension", scratchFor(root.getChildFile("Book/book.json")).getFileName() == "book.sync-tmp.json"
+                                                      && scratchFor(root.getChildFile("Book/take.wav"), "sync-bak").getFileName() == "take.sync-bak.wav");
         writeText(root.getChildFile("Book/desktop.ini"), "x");
         writeText(root.getChildFile("Book/Song 01/.bleedref2.wav"), "x");
         writeText(root.getChildFile("Book/Song 01/old.bak"), "x");
@@ -445,7 +449,7 @@ namespace Sync::SelfTest
         r = client.syncPaired({}, {}, { "127.0.0.1" });
         rep.check("resume completes", r.ok, r.message);
         rep.check("identical after resume", treeDiff(pc, phone).isEmpty(), treeDiff(pc, phone));
-        const auto leftovers = pc.findChildFiles(juce::File::findFiles, true, "*.sync-tmp").size() + phone.findChildFiles(juce::File::findFiles, true, "*.sync-tmp").size();
+        const auto leftovers = pc.findChildFiles(juce::File::findFiles, true, "*sync-tmp*").size() + phone.findChildFiles(juce::File::findFiles, true, "*sync-tmp*").size();
         rep.check("no .sync-tmp left behind", leftovers == 0, juce::String(leftovers));
 
         // bad auth
@@ -477,6 +481,20 @@ namespace Sync::SelfTest
             rep.check("path outside the library -> 400", rawSigned(port, goodSecret, phId, "GET", "/file?p=" + Http::uriEncode("../secret.txt"), ts, "eeee") == 400);
             rep.check("excluded path -> 400", rawSigned(port, goodSecret, phId, "GET", "/file?p=" + Http::uriEncode(".sync/library.json"), ts, "ffff") == 400);
             rep.check("PC file untouched by refused PUT", pc.getChildFile("First Light/book.json").loadFileAsString().contains("book-single"));
+        }
+
+        // a file this phone wrote but then can't see (Android scoped storage): stop, never delete it on the PC
+        writeText(pc.getChildFile("First Light/notes.json"), "{\"n\": 1}");
+        {
+            const auto phoneBase0 = phone.getChildFile(".sync/base-" + pcId + ".json").loadFileAsString();
+            client.afterDownloadForTest = [](const juce::File& f) { f.deleteFile(); };
+            r = client.syncPaired({}, {}, { "127.0.0.1" });
+            client.afterDownloadForTest = nullptr;
+            rep.check("lost local write stops the sync", !r.ok && r.error == "local_write_lost", r.error + " " + r.message);
+            rep.check("lost local write keeps the PC file", pc.getChildFile("First Light/notes.json").existsAsFile());
+            rep.check("lost local write commits nothing", phone.getChildFile(".sync/base-" + pcId + ".json").loadFileAsString() == phoneBase0);
+            r = client.syncPaired({}, {}, { "127.0.0.1" });
+            rep.check("next sync recovers", r.ok && treeDiff(pc, phone).isEmpty(), r.message + " " + treeDiff(pc, phone));
         }
 
         // a PC that switched library: refuse instead of deleting everything

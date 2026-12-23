@@ -239,7 +239,7 @@ namespace Sync
             {
                 const auto target = fileAt(root, rq.query["p"]);
                 target.getParentDirectory().createDirectory();
-                rq.tmp = juce::File(target.getFullPathName() + ".sync-tmp");
+                rq.tmp = scratchFor(target);
                 rq.tmp.deleteFile();
                 out = std::make_unique<juce::FileOutputStream>(rq.tmp);
                 if (!out->openedOk()) { out.reset(); rq.tmp = juce::File(); send(s, rq, error(500, "cant_write")); return; }
