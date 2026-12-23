@@ -334,7 +334,7 @@ public:
             });
         };
         again->onClick = search;
-        show("Sync with PC", std::move(page), [this] { closePage(); });
+        show("Sync", std::move(page), [this] { closePage(); });
         if (preset != nullptr) fill(*preset);
         else search();
     }
@@ -392,7 +392,7 @@ public:
         };
         go->onClick = submit;
         code->onReturnKey = submit;
-        show("Sync with PC", std::move(page), [this] { closePage(); });
+        show("Sync", std::move(page), [this] { closePage(); });
         if (!Pixel::touchUi) code->grabKeyboardFocus();
     }
 
@@ -429,7 +429,7 @@ public:
         auto* go = p->button("SYNC NOW", "SyncFirstGo", [this, chosen] { closePage(); runSync(*chosen); }, true);
         p->gap(6);
         p->row({ cancel, go }, { 120, 160 });
-        show("First sync", std::move(page), [this] { closePage(); });
+        show("Sync", std::move(page), [this] { closePage(); });
     }
 
     /** One sync with the paired PC: progress (bytes for audio) with CANCEL, then the result. */

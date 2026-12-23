@@ -101,24 +101,26 @@ namespace SyncUI
         Toast()
         {
             label.font = Pixel::uiFont(Pixel::touchUi ? 14.0f : 13.0f);
-            label.colour = Theme::textOnWood;
-            label.justification = juce::Justification::centred;
+            label.colour = Theme::ink;
+            label.justification = juce::Justification::centredLeft;
             addAndMakeVisible(label);
             setInterceptsMouseClicks(false, false);
         }
         void show(juce::Component& parent, const juce::String& text, int ms)
         {
+            // bottom right (as in TrainLog), above the library's footer and its panel buttons;
+            // clicks go through it
             label.setText(text);
-            const int w = juce::jmin(parent.getWidth() - 24, 620);
+            const int w = juce::jmin(parent.getWidth() - 24, 520);
             const int h = label.heightFor(w - 32) + 24;
-            setBounds((parent.getWidth() - w) / 2, parent.getHeight() - h - (Pixel::touchUi ? 64 : 52), w, h);
+            setBounds(parent.getWidth() - w - 14, parent.getHeight() - h - (Pixel::touchUi ? 124 : 112), w, h);
             if (getParentComponent() != &parent) parent.addAndMakeVisible(this);
             setVisible(true);
             toFront(false);
             startTimer(juce::jmax(1200, ms));
         }
         void resized() override { label.setBounds(getLocalBounds().reduced(16, 12)); }
-        void paint(juce::Graphics& g) override { Pixel::frame(g, getLocalBounds(), Theme::wood); }
+        void paint(juce::Graphics& g) override { Pixel::box(g, getLocalBounds(), Theme::goldLight); }
         void timerCallback() override { stopTimer(); setVisible(false); }
     };
 

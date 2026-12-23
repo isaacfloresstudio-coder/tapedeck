@@ -963,6 +963,18 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
             syncOptions.deviceName = arg.fromFirstOccurrenceOf("=", false, false).unquoted();
         if (arg == "--ui-sync-busy")
             syncFakeBusy = true;
+        // Integration runs against a real window: --ui-sync-port=<n> (fixed host port),
+        // --ui-sync-code=<6 digits> (with --ui-sync-pairing), --ui-sync-dirty (the open song has
+        // unsaved edits), --ui-sync-log=<txt> (a line after every sync: reloads, open song, dirty),
+        // --ui-sync-quit-after=<s>.
+        if (arg.startsWith("--ui-sync-port="))
+            syncTestPort = arg.fromFirstOccurrenceOf("=", false, false).getIntValue();
+        if (arg.startsWith("--ui-sync-code="))
+            syncTestCode = arg.fromFirstOccurrenceOf("=", false, false);
+        if (arg.startsWith("--ui-sync-log="))
+            syncLogFile = juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+        if (arg.startsWith("--ui-sync-quit-after="))
+            juce::Timer::callAfterDelay(juce::roundToInt(arg.fromFirstOccurrenceOf("=", false, false).getDoubleValue() * 1000.0), [] { juce::JUCEApplication::quit(); });
         // --ui-sync-host=... / --ui-sync-client=...: interop runs against TrainLog's GDScript engine
         // (tools/sync_interop_note.md). Both block until done, then quit.
         if (arg.startsWith("--ui-sync-host=") || arg.startsWith("--ui-sync-client="))
@@ -1284,7 +1296,16 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
     for (auto& arg : args)
     {
         if (arg == "--ui-sync-pairing" && sync != nullptr && !sync->isPhone())
+        {
             sync->openPairing();
+            if (syncTestCode.length() == 6)
+                sync->getPairing().setCodeForTest(syncTestCode);
+        }
+        if (arg == "--ui-sync-dirty" && currentSongFile != juce::File())
+        {
+            projectName = "Unsaved PC edit";
+            projectDirty = true;
+        }
         // --ui-sync-page=<pair|code|codewrong|first|progress|result|error|busy>: a phone sync screen
         // with made-up content (for --ui-snapshot in the touch preview build).
         if (arg.startsWith("--ui-sync-page=") && sync != nullptr)
@@ -4438,7 +4459,7 @@ void MainComponent::startSync()
         if (!syncStateOverridden)
             syncOptions.stateDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("TapeDeck UI test").getChildFile("sync-state");
         syncOptions.bind = "127.0.0.1";
-        syncOptions.port = 0;
+        syncOptions.port = syncTestPort;
         syncOptions.discoveryPort = Pixel::touchUi ? 47899 : -1;   // (a phone screenshot run asks nobody)
         syncOptions.discoveryBind = "127.0.0.1";
         syncOptions.discoveryTargets = { "127.0.0.1" };
@@ -4527,6 +4548,14 @@ void MainComponent::configureLibrarySync()
 
 void MainComponent::syncApplied(const juce::StringArray& changedPaths)
 {
+    // --ui-sync-log: one line per sync (integration runs read it)
+    const juce::ScopeGuard log { [this, changedPaths]
+    {
+        if (syncLogFile != juce::File())
+            syncLogFile.appendText("changed=" + juce::String(changedPaths.size()) + " reloads=" + juce::String(syncReloadCount)
+                                   + " song=" + currentSongFile.getFileName() + " dirty=" + juce::String((int) sessionIsDirty())
+                                   + " name=" + projectName + "\n");
+    } };
     if (library != nullptr)
         library->reload();
     if (currentSongFile == juce::File() || !currentSongFile.isAChildOf(libraryRoot))
@@ -4573,6 +4602,7 @@ void MainComponent::reopenSongFile(const juce::File& songFile)
                 markPersisted();
             }
             openLibrarySong(book, i);
+            ++syncReloadCount;
             if (libraryShown && library != nullptr)
             {
                 library->setCanGoBack(true, currentSongTitle);

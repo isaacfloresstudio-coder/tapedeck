@@ -334,6 +334,10 @@ private:
     bool syncKeepOnTest = true;            // test runs: the keep-sync-on choice, never saved
     bool syncFakeBusy = false;             // --ui-sync-busy (screenshots of the "busy" states)
     std::unique_ptr<SyncUI::Toast> toast;
+    int syncTestPort = 0;                  // --ui-sync-port / --ui-sync-code / --ui-sync-log (integration runs)
+    juce::String syncTestCode;
+    juce::File syncLogFile;
+    int syncReloadCount = 0;
     void startSync();
     void configureLibrarySync();
     void syncApplied(const juce::StringArray& changedPaths);
