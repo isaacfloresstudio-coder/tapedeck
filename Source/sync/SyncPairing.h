@@ -32,6 +32,19 @@
  */
 namespace Sync
 {
+    /** Where this install's own sync files live (never synced): %APPDATA%\TapeDeck on Windows,
+        ~/Library/Application Support/TapeDeck on macOS (beside TapeDeck.settings; JUCE's
+        userApplicationDataDirectory is bare ~/Library there), the app's storage on Android. */
+    inline juce::File appDataFolder()
+    {
+        const auto base = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+       #if JUCE_MAC
+        return base.getChildFile("Application Support").getChildFile("TapeDeck");
+       #else
+        return base.getChildFile("TapeDeck");
+       #endif
+    }
+
     constexpr int DISCOVERY_PORT = 47810;
     constexpr int CODE_ATTEMPTS = 5;
     constexpr int MAX_SKEW_S = 300;
@@ -134,7 +147,7 @@ namespace Sync
         explicit Pairing(juce::File pairs = {}, juce::File deviceFile = {}, juce::String defaultName = {})
             : pairsFile(pairs), devFile(deviceFile), defaultDeviceName(defaultName)
         {
-            const auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("TapeDeck");
+            const auto dir = appDataFolder();
             if (pairsFile == juce::File()) pairsFile = dir.getChildFile("sync_pairs.json");
             if (devFile == juce::File()) devFile = dir.getChildFile("sync_device.json");
             if (defaultDeviceName.isEmpty())

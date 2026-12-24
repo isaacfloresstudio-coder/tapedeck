@@ -69,7 +69,10 @@ namespace FileAssociation
         return ok;
     }
    #else
-    constexpr bool supported = false; // Android: intent filters in the manifest instead
+    // Android: intent filters in the manifest. macOS: CFBundleDocumentTypes in Info.plist
+    // (DOCUMENT_EXTENSIONS in CMakeLists.txt), so Finder opens .tdbook files with TapeDeck on its
+    // own and JUCE hands the path to anotherInstanceStarted. Either way there's no setting to show.
+    constexpr bool supported = false;
     inline bool isRegistered(const juce::File&, const juce::String& = defaultRoot) { return false; }
     inline bool registerFor(const juce::File&, const juce::String& = defaultRoot) { return false; }
     inline bool unregister(const juce::String& = defaultRoot) { return false; }

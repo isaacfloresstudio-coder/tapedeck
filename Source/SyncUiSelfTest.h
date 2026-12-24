@@ -121,7 +121,7 @@ namespace SyncUiSelfTest
         phRoot.createDirectory();
 
         // the real pair file must never be touched
-        const auto realPairs = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("TapeDeck/sync_pairs.json");
+        const auto realPairs = Sync::appDataFolder().getChildFile("sync_pairs.json");
         const auto realPairsTime = realPairs.getLastModificationTime();
         const bool realPairsExisted = realPairs.existsAsFile();
 

@@ -1013,7 +1013,11 @@ private:
                   : busy ? juce::String("Sync waits while TapeDeck records or plays: the phone is asked to try again after.")
                          : juce::String("Sync is on: waiting for your phone on this Wi-Fi."),
                   Pixel::uiFont(Pixel::touchUi ? 13.0f : 11.0f, false), sync.hostError().isNotEmpty() ? Theme::recPale : Theme::textOnWood.withAlpha(0.75f), "SyncHostStatus", 8);
+       #if JUCE_MAC
+        page.note("The first time, macOS may ask to let TapeDeck find devices on your local network or accept incoming connections: allow it, or the phone can't find this Mac.", "SyncFirewallNote");
+       #else
         page.note("The first time, Windows may ask to allow TapeDeck on private networks: allow it, or the phone can't find this PC.", "SyncFirewallNote");
+       #endif
     }
 
     void fillPhone()

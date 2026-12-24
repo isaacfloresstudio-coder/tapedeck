@@ -931,10 +931,15 @@ void MainComponent::applyUiFlags(const juce::StringArray& args)
         // --ui-library-selftest=<dir>: library create/pack/import/merge, prints PASS/FAIL, quits.
         if (arg.startsWith("--ui-library-selftest="))
         {
-            const auto result = Library::selfTest(juce::File(arg.fromFirstOccurrenceOf("=", false, false).unquoted()));
+            const juce::File dir(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+            const auto result = Library::selfTest(dir);
             std::fprintf(stdout, "LIBRARY_SELFTEST %s\n", result.toRawUTF8());
             std::fflush(stdout);
             juce::File(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("tapedeck_library_selftest.txt")).replaceWithText(result);
+            // Also <dir>/result.txt (the test empties <dir> when it's done): what the Mac CI reads, since
+            // tempDirectory is ~/Library/Caches/TapeDeck there.
+            dir.createDirectory();
+            dir.getChildFile("result.txt").replaceWithText("LIBRARY_SELFTEST " + result + "\n");
             juce::MessageManager::callAsync([] { juce::JUCEApplication::quit(); });
             return;
         }
