@@ -1,22 +1,56 @@
 name: Build macOS
 
+# One universal (Apple Silicon + Intel) TapeDeck.app, ad-hoc signed (no Apple Developer ID:
+# users click "Open Anyway" once, see packaging/macos/README.txt), zipped with ditto so the bundle's
+# permissions and signature survive, then started on both CPU types.
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master, feature/macos-release]
+    tags: ['v*']
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   build-macos:
-    runs-on: macos-latest
-
+    name: Build universal app
+    runs-on: macos-15
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      zip: ${{ steps.package.outputs.zip }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Configure (CMake)
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Read version
+        id: version
+        run: |
+          VERSION=$(sed -nE 's/^project\(TapeDeck VERSION ([0-9.]+)\).*/\1/p' CMakeLists.txt)
+          APP_VERSION=$(sed -nE 's/.*getApplicationVersion\(\) override *\{ *return "([0-9.]+)".*/\1/p' Source/Main.cpp)
+          echo "CMake version: $VERSION, Main.cpp version: $APP_VERSION"
+          if [ -z "$VERSION" ] || [ "$VERSION" != "$APP_VERSION" ]; then
+            echo "::error::CMakeLists.txt and Source/Main.cpp versions differ"; exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] && [[ "${GITHUB_REF#refs/tags/v}" != "$VERSION" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $VERSION"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Configure (CMake, arm64 + x86_64, macOS 11+)
+        run: >
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -24,13 +58,110 @@ jobs:
       - name: Locate .app bundle
         id: locate
         run: |
-          APP_PATH=$(find build -maxdepth 4 -name "TapeDeck.app" -print -quit)
+          APP_PATH=$(find build -maxdepth 4 -name "TapeDeck.app" -type d -print -quit)
+          if [ -z "$APP_PATH" ]; then echo "::error::TapeDeck.app not found"; exit 1; fi
           echo "Found app bundle at: $APP_PATH"
           echo "app_path=$APP_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Upload .app bundle as build artifact
-        uses: actions/upload-artifact@v4
+      - name: Check Info.plist and CPU slices
+        env:
+          APP: ${{ steps.locate.outputs.app_path }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          PLIST="$APP/Contents/Info.plist"
+          plutil -lint "$PLIST"
+          for key in CFBundleIdentifier CFBundleShortVersionString LSMinimumSystemVersion \
+                     NSMicrophoneUsageDescription NSDocumentsFolderUsageDescription NSLocalNetworkUsageDescription; do
+            printf '%s = ' "$key"; plutil -extract "$key" raw -o - "$PLIST" || { echo "::error::$key missing"; exit 1; }
+          done
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$PLIST")" = "com.isaac.tapedeck"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$PLIST")" = "$VERSION"
+          EXE="$APP/Contents/MacOS/TapeDeck"
+          lipo -archs "$EXE"
+          lipo "$EXE" -verify_arch arm64 x86_64
+          vtool -show-build "$EXE" | tee "$RUNNER_TEMP/vtool.txt"
+          if [ "$(grep -c 'minos 11.0' "$RUNNER_TEMP/vtool.txt")" -ne 2 ]; then
+            echo "::error::both CPU slices must target macOS 11.0"; exit 1
+          fi
+
+      - name: Ad-hoc sign and verify
+        env:
+          APP: ${{ steps.locate.outputs.app_path }}
+        run: |
+          xattr -cr "$APP"
+          codesign --force --deep --sign - --timestamp=none "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv --verbose=4 "$APP" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
+          grep -q 'Signature=adhoc' "$RUNNER_TEMP/codesign.txt"
+
+      - name: Package with ditto (keeps permissions and the signature)
+        id: package
+        env:
+          APP: ${{ steps.locate.outputs.app_path }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ZIP="TapeDeck-$VERSION-macOS-universal-adhoc.zip"
+          STAGE="$RUNNER_TEMP/stage"
+          rm -rf "$STAGE" dist && mkdir -p "$STAGE" dist
+          ditto "$APP" "$STAGE/TapeDeck.app"
+          cp LICENSE.txt "$STAGE/LICENSE.txt"
+          cp Resources/legal/THIRD_PARTY_NOTICES.txt "$STAGE/THIRD_PARTY_NOTICES.txt"
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@TAG@/v$VERSION/g" packaging/macos/README.txt > "$STAGE/README.txt"
+          codesign --verify --deep --strict "$STAGE/TapeDeck.app"
+          # The stage folder's contents go to the zip root: TapeDeck.app (as
+          # `ditto -c -k --sequesterRsrc --keepParent TapeDeck.app` would store it) with
+          # LICENSE.txt, THIRD_PARTY_NOTICES.txt and README.txt beside it.
+          ditto -c -k --sequesterRsrc "$STAGE" "dist/$ZIP"
+          unzip -l "dist/$ZIP" | tail -n 8
+          python3 tools/mac_ci.py check "dist/$ZIP" "$VERSION"
+          (cd dist && shasum -a 256 "$ZIP" | tee "$ZIP.sha256")
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: TapeDeck-macOS
-          path: ${{ steps.locate.outputs.app_path }}
+          path: |
+            dist/${{ steps.package.outputs.zip }}
+            dist/${{ steps.package.outputs.zip }}.sha256
           if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  launch-macos:
+    name: Launch test / ${{ matrix.os }}
+    needs: build-macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]   # Apple Silicon (arm64 slice) and Intel (x86_64 slice)
+    steps:
+      - name: Check out repository (test script + sync vectors)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download zip
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: TapeDeck-macOS
+          path: dist
+
+      - name: Verify, unzip with ditto and run the app's self-tests
+        env:
+          ZIP: ${{ needs.build-macos.outputs.zip }}
+          VERSION: ${{ needs.build-macos.outputs.version }}
+        run: |
+          uname -m; sw_vers
+          (cd dist && shasum -a 256 -c "$ZIP.sha256")
+          python3 tools/mac_ci.py launch "dist/$ZIP" "$VERSION" reports "$PWD/tests/sync/vectors.json"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launch-reports-${{ matrix.os }}
+          path: reports/
+          retention-days: 7
