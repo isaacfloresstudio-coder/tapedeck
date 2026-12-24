@@ -5,6 +5,12 @@ cmake_minimum_required(VERSION 3.22)
 cmake_policy(SET CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# macOS: one universal app (Apple Silicon + Intel) that runs on macOS 11 Big Sur and later (the
+# first release for Apple Silicon). Must be set before project(); ignored on Windows and Android.
+# Override on the command line (e.g. -DCMAKE_OSX_ARCHITECTURES=arm64 for a quicker local build).
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "macOS CPU slices")
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest macOS TapeDeck runs on")
+
 project(TapeDeck VERSION 0.1.0)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -19,12 +25,43 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+# macOS app bundle (Info.plist). Only Apple builds use these; Windows and Android are unchanged.
+#  - Microphone: without NSMicrophoneUsageDescription macOS silently hands TapeDeck silence
+#    instead of asking, so recording "works" but every take is empty.
+#  - Documents: the library lives in ~/Documents/TapeDeck Library, which macOS 10.15+ guards.
+#  - Local network: Wi-Fi sync with the phone (macOS 15 asks before an app talks to the LAN).
+#  - .tdbook: double-clicking a book from the phone in Finder opens (imports) it in TapeDeck.
+#  - Hardened runtime stays OFF: the app is ad-hoc signed (no Apple Developer ID, no notarization),
+#    and only notarization requires it. With it on, the microphone would also need the
+#    com.apple.security.device.audio-input entitlement passed to codesign; off, the usage text is
+#    all macOS needs for a non-sandboxed app.
+set(tapedeck_apple_options)
+if(APPLE)
+    set(tapedeck_apple_options
+        BUNDLE_ID "com.isaac.tapedeck"
+        MICROPHONE_PERMISSION_ENABLED TRUE
+        MICROPHONE_PERMISSION_TEXT "TapeDeck records from your microphone or audio interface."
+        HARDENED_RUNTIME_ENABLED FALSE
+        DOCUMENT_EXTENSIONS "tdbook"
+        PLIST_TO_MERGE "<plist><dict>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>TapeDeck keeps your songs and recordings in Documents/TapeDeck Library.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>TapeDeck syncs your library with TapeDeck on your phone over Wi-Fi.</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.music</string>
+</dict></plist>")
+endif()
+
 juce_add_gui_app(TapeDeck
     PRODUCT_NAME "TapeDeck"
     COMPANY_NAME "Isaac"
     COMPANY_COPYRIGHT "Copyright (c) 2026 Isaac Flores"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons/cassette_48.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons/cassette_32.png"
+    ${tapedeck_apple_options}
 )
 
 # Use the authored Windows sizes, including the simplified 16 px cover.
