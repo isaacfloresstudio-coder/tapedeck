@@ -138,13 +138,14 @@ Keeps the library on the PC and the one on your phone the same, over your own Wi
 - **Never while recording or playing:** SYNC is greyed out on the phone during playback/recording, and a PC that is recording or playing answers "busy" (the phone says so and offers TRY AGAIN). Nothing changes on either side.
 - **The open song on the PC** is saved before the phone looks, and reloads by itself when the phone changed it. A take of the open song that the phone replaces is let go of first and the song reopens after the sync.
 - **Changed on both:** books are merged song by song. A song (or take) changed on both is kept twice: the other side's copy sits next to it as `song (conflict <PC/Phone> <date>).dawproj` (or `take1 (conflict ...).wav`), and the song gets a red **CONFLICT** tag in the library. Tap the tag (or right-click / long-press the song) and pick **KEEP MINE** or **USE <PC>'S VERSION**; the one you don't keep goes to `.backups/conflict-resolved <time>`, and the next sync takes your choice to the other side.
-- Deleted files travel too (the other side keeps them in `.backups/sync-deleted <date>`). The pair files (`sync_pairs.json`, `sync_device.json`) live in `%APPDATA%\TapeDeck` on the PC and in the app's own storage on the phone, and never sync.
+- Deleted files travel too (the other side keeps them in `.backups/sync-deleted <date>`). The pair files (`sync_pairs.json`, `sync_device.json`) live in `%APPDATA%\TapeDeck` on the PC (`~/Library/Application Support/TapeDeck` on a Mac) and in the app's own storage on the phone, and never sync.
 - Tests: `TapeDeck.exe --ui-sync-selftest=<dir>` (the engine) and `--ui-sync-ui-selftest=<dir>` (the screens: a PC and a phone in one process on 127.0.0.1 with temp libraries and pair files; PNGs of every screen in `<dir>/shots`). Screenshots: `--ui-sync-state=<dir>` (pair files; any `--ui-*` run otherwise uses a temp folder and 127.0.0.1 only), `--ui-sync-pairing`, `--ui-sync-busy`, `--ui-sync-flash=<text>`, and in the touch preview build `--ui-sync-page=pair|code|codewrong|first|progress|result|busy|error`. `python tools/sync_ui_shots.py` renders every screen (desktop + touch preview builds) from fixtures; `python tools/sync_ui_integration_test.py` runs a real TapeDeck window as the PC against a second TapeDeck as the phone on 127.0.0.1 (open song saved first, reloaded after, busy while playing).
 
 ## Where your work is saved
 
 The bottom of the library shows it: **SAVED IN ...**
 - **PC:** `Documents\TapeDeck Library` by default. **OPEN FOLDER** shows it in Explorer; **CHANGE...** picks another folder (another drive, a synced folder...) and offers to move your releases there. Each release is one folder (`book.json`, `Song 01\song.dawproj`, `Song 01\audio\*.wav`).
+- **Mac:** `~/Documents/TapeDeck Library` the same way; OPEN FOLDER shows it in Finder. Settings and the autosave are in `~/Library/Application Support/TapeDeck`.
 - **Phone:** Phone storage > Documents > TapeDeck Library (visible in the Files app). Use SEND to move a release to the PC.
 - Older projects from before the library (grey OLDER book, `Documents\TapeDeck Projects`): right-click / long-press one > Delete project (to the Recycle Bin).
 
@@ -281,10 +282,42 @@ installed — it can be zipped up and shared as-is.
 
 ### macOS
 
-There's no Mac available for local builds, so `.github/workflows/build-macos.yml`
-builds `TapeDeck.app` on GitHub's macOS runners on every push; download it
-from the workflow run's Artifacts. The app is unsigned/unnotarized, so
-Gatekeeper will block a plain double-click — right-click → Open gets past it.
+**Download:** `TapeDeck-<version>-macOS-universal-adhoc.zip` runs on macOS 11 Big Sur or later, on
+Apple Silicon and Intel Macs alike (one universal app). It holds `TapeDeck.app`, `README.txt`,
+`LICENSE.txt` and `THIRD_PARTY_NOTICES.txt`.
+
+**First start:** TapeDeck isn't signed with an Apple Developer ID or notarized (it's ad-hoc signed),
+so macOS blocks the first double-click:
+1. Unzip, drag `TapeDeck.app` into Applications and double-click it once. macOS says it can't check
+   the app: click **Done**.
+2. Open **System Settings > Privacy & Security**, scroll to Security and click **Open Anyway** next
+   to TapeDeck, confirm with your password, then **Open**. (macOS 14 and earlier: right-click >
+   Open also works.) Once per version.
+3. **Allow the microphone** when TapeDeck asks. This covers audio interfaces too; without it macOS
+   hands TapeDeck silence and takes come out empty. Changed your mind? System Settings > Privacy &
+   Security > Microphone > TapeDeck on, then restart TapeDeck. Also allow Documents (the library)
+   and, for Wi-Fi sync, the local network.
+
+Double-clicking a `.tdbook` in Finder imports it (the Windows-only "open .tdbook files" setting
+isn't shown on a Mac). ASIO is Windows-only; on a Mac TapeDeck uses Core Audio.
+
+**Building:** there's no Mac here, so `.github/workflows/build-macos.yml` builds on GitHub's macOS
+runners (pushes to master and `feature/macos-release`, `v*` tags, or by hand):
+- one universal build (`CMAKE_OSX_ARCHITECTURES=arm64;x86_64`, deployment target 11.0, both
+  defaults in `CMakeLists.txt`) with the microphone, Documents and local-network usage text and the
+  `.tdbook` document type in `Info.plist` (bundle id `com.isaac.tapedeck`, as on Android);
+- ad-hoc signs it (`codesign --force --deep --sign -`, then `--verify --deep --strict`) and checks
+  both CPU slices (`lipo`, `vtool`);
+- zips it with `ditto -c -k --sequesterRsrc` (a plain zip loses the executable bit and breaks the
+  signature) together with the macOS `packaging/macos/README.txt`, and uploads that zip as the
+  **TapeDeck-macOS** artifact;
+- then downloads the zip on `macos-15` (Apple Silicon) and `macos-15-intel`, unzips it with
+  `ditto -x -k` and runs the packaged app's `--ui-library-selftest`, `--ui-sync-selftest` and
+  `--ui-sync-ui-selftest` against temp folders (`tools/mac_ci.py launch`; results and a library
+  screenshot in the **launch-reports-*** artifacts).
+
+Hardened runtime is off: only notarization needs it, and with it on the microphone would also need
+the `com.apple.security.device.audio-input` entitlement.
 
 ## Android
 
