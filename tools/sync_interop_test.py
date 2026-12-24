@@ -142,7 +142,7 @@ def compare(name, a, b, results):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--godot", default=GODOT_DEFAULT)
-    ap.add_argument("--logbook", default=r"C:\Users\isaac\projects\logbook")
+    ap.add_argument("--logbook", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "logbook"))   # (the TrainLog repo next to this one)
     ap.add_argument("--exe", default=os.path.join(REPO, "build", "TapeDeck_artefacts", "Release", "TapeDeck.exe"))
     ap.add_argument("--wav-mb", type=int, default=8)
     args = ap.parse_args()
