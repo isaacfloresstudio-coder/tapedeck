@@ -97,6 +97,16 @@ multitrack recording rather than full arrangement/production work.
   with key prompts. Export lives under File -> Export Mixdown (or the
   drawer-bar button).
 
+## Clip gain, editing and FX (0.2.0)
+- **Clip gain:** select a clip and drag its gold line up or down (Alt-drag anywhere in the clip, Shift for 0.1 dB steps, double-click for 0 dB). Drag across the ruler first to change only that stretch. Clip gain goes from -60 to +24 dB; **Normalize** brings a clip's peak to -1 dBFS; each end has its own fade (up to 2 s).
+- **Free editing:** right-click a clip (long-press on touch) and turn on Free editing to cut single syllables; **Split here** cuts only that track (S still splits every track).
+- **Track volume** goes up to +18 dB. Waveforms show the level you'll hear, with red tips where it may clip.
+- **FX:** COMP strength and makeup, ATTACK (try 25 ms on guitar, 10 ms on vocals) with a gain-reduction readout, MIX (wet/dry) and SPACE (this track's room). Two BYPASS buttons keep your settings; RESET clears them.
+- **Export Mixdown** defaults to 24-bit at the exact song length; add 2, 5 or 10 s so reverb tails ring out.
+- Older projects open unchanged (their faders stay before the FX). Keep a backup before saving them in 0.2.0: older TapeDeck versions drop the new settings.
+
+More detail: [docs/RECORDING_MIX.md](docs/RECORDING_MIX.md).
+
 ## Marker and transport keys
 The **marker** (dark-gold flag on the ruler) is where playback starts. It stays put while you play.
 - **Space** plays from the marker; Space again (or **Esc**) stops and jumps back to the marker, so you can replay the same spot over and over.

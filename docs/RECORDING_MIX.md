@@ -1,6 +1,6 @@
 # TapeDeck recording and mix pass
 
-Local work on feature/recording-mix from 2a8055c. Test on copies before editing older songs. There is no release or upload.
+Released in TapeDeck 0.2.0 (developed on feature/recording-mix from 2a8055c). Test on copies before editing older songs.
 
 ## Recording and edits
 
