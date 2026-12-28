@@ -1,6 +1,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "MainComponent.h"
 #include "AudioProbe.h"
+#include "DawExport.h"
 
 class TapeDeckApplication : public juce::JUCEApplication
 {
@@ -8,7 +9,7 @@ public:
     TapeDeckApplication() = default;
 
     const juce::String getApplicationName() override    { return "TapeDeck"; }
-    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    const juce::String getApplicationVersion() override { return TAPEDECK_VERSION_STRING; }
 
     void initialise(const juce::String&) override
     {
