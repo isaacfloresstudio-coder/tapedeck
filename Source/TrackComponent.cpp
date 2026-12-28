@@ -61,7 +61,7 @@ TrackComponent::TrackComponent(Track& trackToDisplay, int trackIndex, const Audi
 
     volSlider.setSliderStyle(juce::Slider::LinearHorizontal);
     volSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    volSlider.setRange(-60.0, 6.0, 0.1);
+    volSlider.setRange(-60.0, 18.0, 0.1);
     volSlider.setSkewFactorFromMidPoint(-12.0);
     volSlider.setDoubleClickReturnValue(true, 0.0);
     volSlider.setTooltip("Volume (double-click for 0 dB)");

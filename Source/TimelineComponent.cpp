@@ -11,7 +11,7 @@ TimelineComponent::TimelineComponent(AudioEngine& audioEngine) : engine(audioEng
 
 double TimelineComponent::snapSeconds(double seconds) const noexcept
 {
-    return engine.getMusicalTime().snapToBeat(seconds);
+    return freeEdit ? seconds : engine.getMusicalTime().snapToBeat(seconds);
 }
 
 void TimelineComponent::setMinimumHeight(int newMinimumHeight)
@@ -36,6 +36,14 @@ void TimelineComponent::rebuildClips()
         }
     }
 
+    relayout();
+}
+
+void TimelineComponent::addNewPieces(Track& track, int row, int first)
+{
+    // Keep the original middle component alive while it owns mouse capture.
+    for (int i = first; i < track.getNumClips(); ++i)
+        addAndMakeVisible(clipComponents.add(new ClipComponent(track, i, row, *this)));
     relayout();
 }
 
@@ -211,6 +219,22 @@ void TimelineComponent::paintOverChildren(juce::Graphics& g)
             const int x1 = (int) (recStart * pixelsPerSecond);
             const int y = rulerHeight + trackIndex * rowHeight;
 
+            auto drawCapture = [&](juce::Rectangle<int> area)
+            {
+                const auto visible = area.withTrimmedTop(16).reduced(2).getIntersection(g.getClipBounds());
+                const int mid = area.getCentreY() + 8;
+                const float scale = rawWave ? 1.0f : juce::Decibels::decibelsToGain(track->getMixer().getGainDb());
+                g.setColour(Theme::recPale);
+                for (int x = visible.getX(); x < visible.getRight(); x += 3)
+                {
+                    const double from = engine.captureOffset() + (x - x1) / pixelsPerSecond;
+                    float peak = 0;
+                    for (double t = from; t < from + 3.0 / pixelsPerSecond; t += 0.01)
+                        peak = juce::jmax(peak, track->capturePeak(t));
+                    const int h = juce::jmax(1, juce::roundToInt(juce::jmin(1.0f, peak * scale) * (float) (area.getHeight()/2 - 10)));
+                    g.fillRect(x, mid - h, 2, h * 2);
+                }
+            };
             if (takeMode)
             {
                 const int x2 = (int) (engine.getTakeRecordEndSeconds() * pixelsPerSecond);
@@ -225,6 +249,7 @@ void TimelineComponent::paintOverChildren(juce::Graphics& g)
                 g.fillRect(window.reduced(Pixel::line).removeFromTop(14));
                 g.setColour(Theme::recPale);
                 g.setFont(Pixel::uiFont(10.0f));
+                if (status.recording) drawCapture(window.withRight((int) (playhead * pixelsPerSecond)));
                 const auto label = status.recording ? "TAKE " + juce::String(status.takeNumber) + " - REC"
                                                     : "NEXT: TAKE " + juce::String(status.takeNumber) + " IN " + juce::String(status.beatsUntilNextTake);
                 if (window.getWidth() > 60)
@@ -239,6 +264,7 @@ void TimelineComponent::paintOverChildren(juce::Graphics& g)
                 g.fillRect(take.reduced(Pixel::line).removeFromTop(14));
                 g.setColour(Theme::recPale);
                 g.setFont(Pixel::uiFont(10.0f));
+                drawCapture(take);
                 if (take.getWidth() > 40)
                     g.drawText("REC", take.reduced(6, 2).removeFromTop(14), juce::Justification::centredLeft, false);
             }
@@ -398,11 +424,15 @@ void TimelineComponent::showTrackContextMenu(int trackRowIndex)
     menu.addItem(3, "Loop Fill onto " + track->getName(), canFill);
     menu.addItem(6, "Loop Fill - vary takes (copy 1 plays take 2, then 3...)", canFill);
     menu.addSeparator();
-    menu.addItem(4, "Snap: Measure", true, snapToMeasure);
-    menu.addItem(5, "Snap: Beat", true, !snapToMeasure);
+    menu.addItem(7, "Free editing (no beat snap)", true, freeEdit);
+    menu.addItem(8, "Raw waveforms", true, rawWave);
+    menu.addItem(4, "Paste: Measure", true, snapToMeasure);
+    menu.addItem(5, "Paste: Beat", true, !snapToMeasure);
 
     menu.showMenuAsync(juce::PopupMenu::Options(), [this, trackRowIndex, range, canCopy, canFill](int result)
     {
+        if (result == 7) freeEdit = !freeEdit;
+        if (result == 8) { rawWave = !rawWave; repaint(); }
         if (result == 1 && canCopy && onCopyRangeRequested)
             onCopyRangeRequested(trackRowIndex, range.getStart(), range.getEnd());
         else if (result == 2 && onPasteRequested)
@@ -508,6 +538,7 @@ void TimelineComponent::timerCallback()
     // growing red indicator both move every frame). Otherwise only repaint when the playhead
     // actually moved since last frame - e.g. Stop resetting it to 0 while nothing is playing,
     // which wouldn't otherwise trigger a redraw and would leave the old position drawn on screen.
+    for (auto* clip : clipComponents) clip->refreshGain();
     const double currentPlayhead = engine.getPlayheadSeconds();
 
     if (engine.isPlaying() || currentPlayhead != lastPaintedPlayheadSeconds)

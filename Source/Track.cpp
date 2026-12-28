@@ -46,6 +46,16 @@ void Track::addNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill, 
         mixer.process(*bufferToFill.buffer);
 }
 
+void Track::preparePeaks(double rate)
+{
+    if (!captureBins)
+        captureBins = std::make_unique<std::atomic<float>[]>(maxBins);
+    publishedBins = partialSamples = 0;
+    partialPeak = 0;
+    binSamples = juce::jmax(1, juce::roundToInt(rate / 100.0));
+    binsPerSecond = rate / binSamples;
+}
+
 void Track::processRecordingBlock(const float* const* inputChannelData, int numInputChannels, int numSamples)
 {
     if (inputChannel < 0 || inputChannel >= numInputChannels)
@@ -57,6 +67,23 @@ void Track::processRecordingBlock(const float* const* inputChannelData, int numI
         // no such channel). The writer's channel count was fixed when recording started.
         const int right = inputChannel + 1 < numInputChannels ? inputChannel + 1 : inputChannel;
         const float* channelPtrs[] = {inputChannelData[inputChannel], inputChannelData[right]};
+        for (int i = 0; i < numSamples;)
+        {
+            const int n = juce::jmin(binSamples - partialSamples, numSamples - i);
+            for (int ch = 0; ch < (isStereoInput() ? 2 : 1); ++ch)
+                if (channelPtrs[ch])
+                    partialPeak = juce::jmax(partialPeak, juce::FloatVectorOperations::findMaximum(
+                        channelPtrs[ch] + i, n), -juce::FloatVectorOperations::findMinimum(channelPtrs[ch] + i, n));
+            partialSamples += n;
+            i += n;
+            if (partialSamples == binSamples)
+            {
+                captureBins[(size_t) (publishedBins.load() % maxBins)] = partialPeak;
+                ++publishedBins;
+                partialPeak = 0;
+                partialSamples = 0;
+            }
+        }
         if (!writer->write(channelPtrs, numSamples))
             droppedBlocks.fetch_add(1, std::memory_order_relaxed); // disk buffer full
     }
@@ -65,6 +92,7 @@ void Track::processRecordingBlock(const float* const* inputChannelData, int numI
 void Track::prepareRecording(const juce::File& fileToRecordTo, double sampleRate, int numChannels)
 {
     discardRecording();
+    preparePeaks(sampleRate);
     pendingWriter.reset();
     fileToRecordTo.getParentDirectory().createDirectory();
     fileToRecordTo.deleteFile();
@@ -96,6 +124,7 @@ void Track::beginPreparedRecording()
 void Track::startRecording(const juce::File& fileToRecordTo, double sampleRate, int numChannels)
 {
     discardRecording();
+    preparePeaks(sampleRate);
 
     fileToRecordTo.getParentDirectory().createDirectory();
     fileToRecordTo.deleteFile();
@@ -190,9 +219,10 @@ void Track::placeClip(Clip clip)
             rightRemnant.startTime = newClipEnd;
             rightRemnant.shiftSource(newClipEnd - existing.startTime);
             rightRemnant.length = existing.length < 0.0 ? -1.0 : (existingEnd - newClipEnd);
-            clips.add(rightRemnant);
-
+            rightRemnant.fadeInSeconds = 0;
+            existing.fadeOutSeconds = 0;
             existing.length = clip.startTime - existing.startTime;
+            clips.add(rightRemnant); // may invalidate existing
         }
         else if (existingStartsBeforeNew)
         {
@@ -249,11 +279,38 @@ bool Track::splitAt(double atSeconds)
         right.startTime = atSeconds;
         right.shiftSource(atSeconds - clip.startTime);
         right.length = end - atSeconds;
+        right.fadeInSeconds = 0;
+        clip.fadeOutSeconds = 0;
         clip.length = atSeconds - clip.startTime;
         clips.add(right);
         return true;
     }
     return false;
+}
+
+// Keep the middle at the same index throughout a drag. Other components are rebuilt on release.
+void Track::isolateRange(int index, juce::Range<double> range)
+{
+    const juce::ScopedLock lock(pool.getAudioLock());
+    const Clip original = clips.getReference(index);
+    const double begin = original.startTime, end = effectiveEnd(original);
+    range = range.getIntersectionWith({begin, end});
+    if (range.getLength() < 0.01) return;
+    auto piece = [&](double a, double b)
+    {
+        Clip part = original;
+        part.shiftSource(a - begin);
+        part.startTime = a;
+        part.length = b - a;
+        if (a > begin) part.fadeInSeconds = 0;
+        if (b < end) part.fadeOutSeconds = 0;
+        return part;
+    };
+    const double a = range.getStart() - begin < 0.01 ? begin : range.getStart();
+    const double b = end - range.getEnd() < 0.01 ? end : range.getEnd();
+    clips.set(index, piece(a, b));
+    if (a > begin) clips.add(piece(begin, a));
+    if (b < end) clips.add(piece(b, end));
 }
 
 juce::Array<Clip> Track::copyRange(double from, double to) const
@@ -269,6 +326,8 @@ juce::Array<Clip> Track::copyRange(double from, double to) const
         Clip piece;
         piece.source = clip.source;
         piece.gainDb = clip.gainDb;
+        if (start == clip.startTime) piece.fadeInSeconds = clip.fadeInSeconds;
+        if (end == effectiveEnd(clip)) piece.fadeOutSeconds = clip.fadeOutSeconds;
         piece.startTime = start - from;
         piece.sourceOffset = clip.sourceOffset + (start - clip.startTime);
         piece.length = end - start;

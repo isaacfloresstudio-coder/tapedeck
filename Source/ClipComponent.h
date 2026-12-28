@@ -23,6 +23,7 @@ public:
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
 
+    void refreshGain();
     Track& getTrack() noexcept { return track; }
     int getClipIndex() const noexcept { return clipIndex; }
     int getTrackRowIndex() const noexcept { return trackRowIndex; }
@@ -35,7 +36,7 @@ private:
         none,
         move,
         trimLeft,
-        trimRight
+        gain, trimRight
     };
 
     DragMode hitTest(int x) const;
@@ -45,6 +46,13 @@ private:
     void selectTake(int index);
     void showClipMenu(double atSeconds); // takes (if any), split here, clip gain, track options
 
+    bool gainStarted = false, editStarted = false;
+    float gainStart = 0;
+    int gainY() const;
+    void setDraggedGain(float db);
+    float displayedDb = 0;
+    std::vector<float> cachedPeaks;
+    double cachedOffset = -1, cachedLength = -1;
     Track& track;
     juce::AudioThumbnail* thumbnail = nullptr; // the clip's source file's (owned by the pool)
     int clipIndex;

@@ -33,6 +33,7 @@ public:
     void filesDropped(const juce::StringArray& files, int x, int y) override;
 
     void rebuildClips();
+    void addNewPieces(Track&, int row, int first);
     void relayout();
 
     // Content shorter than this stretches to fill it (e.g. the viewport's own height), so the
@@ -49,6 +50,8 @@ public:
     int rulerBarStep() const; // 1, 2, 4... bars between numbered ruler lines at this zoom
 
     // Current ruler-drag selection (used as the loop region).
+    bool freeEdit = false, rawWave = false;
+    bool recordingNow() const { return engine.isRecording(); }
     bool hasRangeSelection() const noexcept { return hasSelection; }
     juce::Range<double> getRangeSelection() const noexcept { return selectedRange; }
 

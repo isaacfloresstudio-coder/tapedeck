@@ -34,7 +34,8 @@ class MainComponent : public juce::Component, private juce::Timer, private juce:
                       private juce::FocusChangeListener
 {
 public:
-    MainComponent();
+    explicit MainComponent(bool offlineTest = false);
+    juce::String mixSelfTest(const juce::File& folder);
     ~MainComponent() override;
 
     void paint(juce::Graphics& g) override;
@@ -393,6 +394,7 @@ private:
 
     // Export range (measures), remembered between exports.
     int exportStartMeasure = 1;
+    int exportBits = 24, exportTail = 0;
     int exportEndMeasure = 60;
 
     // Tap-tempo: each click records a timestamp; the BPM is derived from the average interval

@@ -56,6 +56,7 @@ public:
 
     // Places a clip, trimming/splitting whatever it overlaps so it's authoritative in its range.
     void placeClip(Clip clip);
+    void isolateRange(int index, juce::Range<double> range);
     void removeClip(int index);
     void clearClips();
 
@@ -65,6 +66,15 @@ public:
 
     // The clips covering [from, to), trimmed to it, startTime relative to `from` (clipboard).
     juce::Array<Clip> copyRange(double from, double to) const;
+
+    // One 10 ms peak per slot. The UI only reads samples already captured.
+    float capturePeak(double seconds) const noexcept
+    {
+        const int slot = (int) (seconds * binsPerSecond);
+        const int end = publishedBins.load();
+        return slot >= 0 && slot >= end - maxBins && slot < end
+            ? captureBins[(size_t) (slot % maxBins)].load() : 0.0f;
+    }
 
     AudioPool& getPool() noexcept { return pool; }
     MixerChannel& getMixer() noexcept { return mixer; }
@@ -96,6 +106,14 @@ public:
 private:
     double effectiveEnd(const Clip& clip) const noexcept;
 
+    // Allocate only when arming a recording, never in the audio callback.
+    static constexpr int maxBins = 90000; // rolling 15 minutes of live preview
+    double binsPerSecond = 100;
+    std::unique_ptr<std::atomic<float>[]> captureBins;
+    std::atomic<int> publishedBins{0};
+    int binSamples = 441, partialSamples = 0;
+    float partialPeak = 0;
+    void preparePeaks(double rate);
     AudioPool& pool;
     juce::TimeSliceThread& backgroundThread;
     juce::String name;

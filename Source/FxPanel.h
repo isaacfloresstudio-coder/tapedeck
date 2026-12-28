@@ -20,11 +20,34 @@ public:
         setupEq(low, "LOW", "80 HZ", [this](double v) { channel.setLowGainDb((float) v); });
         setupEq(mid, "MID", "1 KHZ", [this](double v) { channel.setMidGainDb((float) v); });
         setupEq(high, "HIGH", "12 KHZ", [this](double v) { channel.setHighGainDb((float) v); });
-        setupAmount(comp, "COMPRESSOR", "How hard the compressor works (evens out loud and quiet parts)",
+        setupAmount(comp, "COMP", "How hard the compressor works (evens out loud and quiet parts)",
                     [this](double v) { channel.setCompressionAmount((float) v); });
-        setupAmount(reverb, "REVERB", "Reverb send - room size/damping are shared, in File > Settings",
+        setupAmount(reverb, "MIX", "Reverb wet/dry blend",
                     [this](double v) { channel.setReverbMix((float) v); });
 
+        setupAmount(space, "SPACE", "Room size and decay", [this](double v) { channel.setSpace((float) v); });
+        space.setDoubleClickReturnValue(true, 0.5);
+        space.setTooltip("Room size and decay. Reset FX restores the global room.");
+        Pixel::makeValueBar(attack, "ATTACK", true, false, 1, 100, 1, 10,
+                            [](double v) { return juce::String((int) v) + " ms"; });
+        attack.setSkewFactorFromMidPoint(10);
+        attack.setLookAndFeel(&KnobLookAndFeel::getInstance());
+        attack.setTooltip("Short attack catches peaks. Longer attack lets the pick through.");
+        attack.onValueChange = [this] { channel.setAttack((float) attack.getValue()); };
+        addAndMakeVisible(attack);
+        for (auto* b : {&compButton, &verbButton})
+        {
+            b->setClickingTogglesState(true);
+            b->setColour(juce::TextButton::buttonOnColourId, Theme::goldLight);
+            b->setColour(juce::TextButton::textColourOnId, Theme::ink);
+            addAndMakeVisible(b);
+        }
+        compButton.onClick = [this] { channel.bypassComp(compButton.getToggleState()); };
+        verbButton.onClick = [this] { channel.bypassVerb(verbButton.getToggleState()); };
+
+        routing.setTooltip("Switch between pre-FX gain (legacy) and post-FX volume. Changes the sound of compression.");
+        routing.onClick = [this] { channel.setLegacy(!channel.isLegacy()); sync(); };
+        addAndMakeVisible(routing);
         lowCutButton.setClickingTogglesState(true);
         lowCutButton.setColour(juce::TextButton::buttonColourId, Theme::paperLight);
         lowCutButton.setColour(juce::TextButton::buttonOnColourId, Theme::goldLight);
@@ -50,6 +73,10 @@ public:
             channel.setLowGainDb(0.0f);
             channel.setMidGainDb(0.0f);
             channel.setHighGainDb(0.0f);
+            channel.setAttack(10);
+            channel.setSpace(-1);
+            channel.bypassComp(false);
+            channel.bypassVerb(false);
             channel.setCompressionAmount(0.0f);
             channel.setReverbMix(0.0f);
             channel.setLowCut(false);
@@ -59,7 +86,7 @@ public:
 
         sync();
         startTimerHz(10);
-        setSize(364, 206);
+        setSize(398, 238);
     }
 
     std::function<void()> onClose;
@@ -112,8 +139,13 @@ public:
 
         g.setColour(Theme::inkMuted);
         g.setFont(Pixel::uiFont(9.0f, false));
-        g.drawText("Reverb room size: File > Settings", dividerX + 14, getHeight() - 34, 190, 14,
-                   juce::Justification::centredLeft, true);
+        const auto gr = channel.getReduction();
+        g.drawText("GR " + juce::String(gr, 1) + " dB", dividerX + 14, 179, 76, 14, juce::Justification::centredLeft);
+        g.setColour(Theme::borderCard);
+        g.fillRect(dividerX + 90, 184, 120, 5);
+        g.setColour(Theme::rec);
+        g.fillRect(dividerX + 90, 184, juce::jmin(120, juce::roundToInt(6 * gr)), 5);
+        g.setColour(Theme::inkMuted);
     }
 
     void resized() override
@@ -131,9 +163,14 @@ public:
         high.setBounds(118, eqTop, 22, eqHeight);
 
         const int rx = dividerX + 14, rw = getWidth() - 4 - rx - 16;
-        comp.setBounds(rx, 60, rw, 28);
-        reverb.setBounds(rx, 100, rw, 28);
-        resetButton.setBounds(rx, 140, 84, 24);
+        comp.setBounds(rx, 56, rw - 55, 27);
+        attack.setBounds(rx, 86, rw, 27);
+        reverb.setBounds(rx, 119, rw - 55, 27);
+        space.setBounds(rx, 149, rw, 27);
+        compButton.setBounds(rx + rw - 51, 56, 51, 27);
+        verbButton.setBounds(rx + rw - 51, 119, 51, 27);
+        routing.setBounds(rx, 200, rw - 86, 24);
+        resetButton.setBounds(rx + rw - 80, 200, 80, 24);
     }
 
 private:
@@ -172,6 +209,11 @@ private:
         set(low, channel.getLowGainDb());
         set(mid, channel.getMidGainDb());
         set(high, channel.getHighGainDb());
+        routing.setButtonText(channel.isLegacy() ? "Pre FX (legacy)" : "Post FX");
+        set(attack, channel.getAttack());
+        set(space, channel.getSpace());
+        compButton.setToggleState(channel.compBypassed(), juce::dontSendNotification);
+        verbButton.setToggleState(channel.verbBypassed(), juce::dontSendNotification);
         set(comp, channel.getCompressionAmount());
         set(reverb, channel.getReverbMix());
         if (lowCutButton.getToggleState() != channel.isLowCutOn())
@@ -180,11 +222,13 @@ private:
             repaint();
     }
 
-    void timerCallback() override { sync(); }
+    void timerCallback() override { sync(); repaint(dividerX, 178, 230, 18); }
 
     MixerChannel& channel;
     juce::String title;
-    juce::Slider low, mid, high, comp, reverb;
+    juce::Slider low, mid, high, comp, reverb, attack, space;
+    juce::TextButton compButton{"Bypass"}, verbButton{"Bypass"};
+    juce::TextButton routing;
     juce::TextButton resetButton{"Reset"};
     juce::TextButton lowCutButton{"Low cut"};
     juce::TextButton closeButton{"X"};

@@ -6,6 +6,7 @@
 
 AudioEngine::AudioEngine()
 {
+    scratchBuffer.setSize(2, 512); // also supports offline transport checks before a device opens
     formatManager.registerBasicFormats();
     recordingThread.startThread();
 
@@ -537,6 +538,7 @@ void AudioEngine::resetSession()
     stopRecording();
     stopPlayback();
     clearAllTracks();
+    masterChannel.resetMix();
     pool.clear();
 }
 
@@ -868,6 +870,13 @@ namespace
         destination.setCompressionAmount(source.getCompressionAmount());
         destination.setPan(source.getPan());
         destination.setReverbMix(source.getReverbMix());
+        destination.setReverbRoomSize(source.getReverbRoomSize());
+        destination.setReverbDamping(source.getReverbDamping());
+        destination.setSpace(source.spaceOverride());
+        destination.setLegacy(source.isLegacy());
+        destination.setAttack(source.getAttack());
+        destination.bypassComp(source.compBypassed());
+        destination.bypassVerb(source.verbBypassed());
         destination.setLowCut(source.isLowCutOn());
         destination.setLimiterEnabled(source.isLimiterEnabled());
     }
@@ -879,34 +888,47 @@ namespace
     };
 }
 
-bool AudioEngine::exportToFile(const juce::File& outputFile, double startSeconds, double endSeconds)
+bool AudioEngine::exportToFile(const juce::File& outputFile, double startSeconds, double endSeconds,
+                               int bits, double tailSeconds)
 {
-    if (endSeconds <= startSeconds)
+    if (endSeconds <= startSeconds || (bits != 16 && bits != 24) || tailSeconds < 0 || tailSeconds > 30)
         return false;
 
     const double sr = currentSampleRate > 0.0 ? currentSampleRate : 44100.0;
     constexpr int blockSize = 4096;
 
-    outputFile.deleteFile();
-    auto stream = outputFile.createOutputStream();
+    // Never truncate an existing mix before we know its replacement rendered successfully.
+    juce::TemporaryFile temporary(outputFile);
+    auto stream = temporary.getFile().createOutputStream();
     if (stream == nullptr)
         return false;
 
     juce::WavAudioFormat wavFormat;
-    std::unique_ptr<juce::AudioFormatWriter> writer(wavFormat.createWriterFor(stream.get(), sr, 2, 16, {}, 0));
+    std::unique_ptr<juce::AudioFormatWriter> writer(wavFormat.createWriterFor(stream.get(), sr, 2, bits, {}, 0));
     if (writer == nullptr)
         return false;
     stream.release(); // writer now owns the stream
 
+    // Capture source paths while the project is locked. Do not dereference the pool after
+    // unlocking: a user can switch songs while export runs.
+    std::map<int, juce::File> sources;
     juce::OwnedArray<RenderTrack> renderTracks;
+    MixerChannel masterRender;
     {
         const juce::ScopedLock sl(tracksLock);
         bool anySolo = false;
         for (auto* track : tracks)
             anySolo = anySolo || track->isSoloed();
 
+        copyMixerParameters(masterChannel, masterRender);
         for (auto* track : tracks)
         {
+            for (const auto& clip : track->getClips())
+            {
+                const auto source = pool.getFile(clip.source);
+                if (source == outputFile) return false;
+                sources.emplace(clip.source, source);
+            }
             if (!track->hasAudio() || track->isMuted() || (anySolo && !track->isSoloed()))
                 continue;
 
@@ -916,12 +938,11 @@ bool AudioEngine::exportToFile(const juce::File& outputFile, double startSeconds
             // Parameters first, then prepare: prepare() snaps the smoothers to the current values,
             // so the render doesn't start with a fade-in from the defaults.
             copyMixerParameters(track->getMixer(), rt->mixer);
-            rt->mixer.prepare({sr, (juce::uint32) blockSize, 2});
+            // Prepare outside the callback lock.
         }
     }
 
-    MixerChannel masterRender;
-    copyMixerParameters(masterChannel, masterRender);
+    for (auto* rt : renderTracks) rt->mixer.prepare({sr, (juce::uint32) blockSize, 2});
     masterRender.prepare({sr, (juce::uint32) blockSize, 2});
 
     juce::AudioBuffer<float> mixBuffer(2, blockSize);
@@ -930,21 +951,31 @@ bool AudioEngine::exportToFile(const juce::File& outputFile, double startSeconds
 
     // Export reads through its own readers (one per source), never the live ones.
     std::map<int, std::unique_ptr<juce::AudioFormatReader>> readers;
-    auto lookup = [this, &readers](int source)
+    for (const auto* rt : renderTracks)
+        for (const auto& clip : rt->clips)
+        {
+            auto& reader = readers[clip.source];
+            if (!reader)
+            {
+                auto input = sources.at(clip.source).createInputStream();
+                if (!input) return false;
+                reader.reset(wavFormat.createReaderFor(input.release(), true));
+            }
+            if (!reader) return false;
+        }
+    auto lookup = [&readers](int source)
     {
-        auto& reader = readers[source];
-        if (reader == nullptr)
-            reader = pool.createExtraReader(source);
-        return std::pair<juce::AudioFormatReader*, double>(reader.get(), pool.getLengthSeconds(source));
+        auto* reader = readers.at(source).get();
+        return std::pair<juce::AudioFormatReader*, double>(reader, reader->lengthInSamples / reader->sampleRate);
     };
 
-    double t = startSeconds;
-    while (t < endSeconds)
+    const auto dryFrames = (juce::int64) std::llround((endSeconds - startSeconds) * sr);
+    const auto totalFrames = dryFrames + (juce::int64) std::llround(tailSeconds * sr);
+    for (juce::int64 frame = 0; frame < totalFrames;)
     {
-        const int numSamples = (int) juce::jmin((double) blockSize, (endSeconds - t) * sr);
-        if (numSamples <= 0)
-            break;
-
+        const double t = startSeconds + frame / sr;
+        const int numSamples = (int) juce::jmin((juce::int64) blockSize, totalFrames - frame);
+        const int inputCount = (int) juce::jlimit((juce::int64) 0, (juce::int64) numSamples, dryFrames - frame);
         mixBuffer.clear();
 
         for (auto* rt : renderTracks)
@@ -952,7 +983,8 @@ bool AudioEngine::exportToFile(const juce::File& outputFile, double startSeconds
             // Every track's mixer runs every block (reverb tails continue between clips), same as
             // live playback.
             trackBuffer.clear();
-            ClipRender::render(rt->clips, lookup, trackBuffer, 0, temp, t, numSamples, sr);
+            if (inputCount > 0)
+                ClipRender::render(rt->clips, lookup, trackBuffer, 0, temp, t, inputCount, sr);
             juce::AudioBuffer<float> view(trackBuffer.getArrayOfWritePointers(), 2, numSamples);
             rt->mixer.process(view);
 
@@ -962,12 +994,13 @@ bool AudioEngine::exportToFile(const juce::File& outputFile, double startSeconds
 
         juce::AudioBuffer<float> mixView(mixBuffer.getArrayOfWritePointers(), 2, numSamples);
         masterRender.process(mixView);
-        writer->writeFromAudioSampleBuffer(mixBuffer, 0, numSamples);
-
-        t += numSamples / sr;
+        if (!writer->writeFromAudioSampleBuffer(mixBuffer, 0, numSamples))
+            return false;
+        frame += numSamples;
     }
-
-    return true;
+    if (!writer->flush()) return false;
+    writer.reset();
+    return temporary.overwriteTargetFileWithTemporary();
 }
 
 bool AudioEngine::importAudioFileOntoTrack(const juce::File& sourceFile, int targetTrackIndex, double startAtSeconds,

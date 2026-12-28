@@ -3,16 +3,9 @@
 #include <juce_dsp/juce_dsp.h>
 
 /**
- * One channel strip's worth of DSP: gain -> low cut (switchable 100 Hz
- * high-pass) -> 3-band EQ (fixed: 80 Hz low shelf / 1 kHz mid peak / 12 kHz
- * high shelf) -> compressor (one "amount" with automatic makeup gain) ->
- * pan -> reverb send -> safety limiter (master only). Used for both
- * per-track channels and the master channel.
- *
- * Parameter setters are called from the message thread (UI) while
- * process() runs on the audio thread. Gain and pan use JUCE's built-in
- * ramping (dsp::Gain's ramp duration, a SmoothedValue driving the
- * Panner); the EQ bands and reverb mix are ramped at block rate via our
+ * New mixes use EQ -> compression -> space -> pan -> fader -> safety limiter.
+ * Old projects retain the input fader and pan before reverb. UI writes atomic
+ * targets only. The audio thread owns the DSP and ramps with its
  * own SmoothedValue, recomputed once per process() call rather than
  * once per sample - cheap, and enough to turn a knob-turn's instant
  * coefficient swap (audible click) into a ~50ms fade. Recomputing IIR
@@ -30,6 +23,27 @@ public:
     void prepare(const juce::dsp::ProcessSpec& spec);
     void process(juce::AudioBuffer<float>& buffer);
     void reset();
+
+    void resetMix()
+    {
+        setLegacy(false);
+        setAttack(10); setSpace(-1); bypassComp(false); bypassVerb(false);
+        setGainDb(0); setPan(0); setLowCut(false);
+        setLowGainDb(0); setMidGainDb(0); setHighGainDb(0);
+        setCompressionAmount(0); setReverbMix(0);
+    }
+    void setAttack(float ms) { attackMs = juce::jlimit(1.0f, 100.0f, ms); }
+    float getAttack() const { return attackMs.load(); }
+    float getReduction() const { return reductionDb.load(); }
+    void setLegacy(bool on) { legacy = on; }
+    bool isLegacy() const { return legacy.load(); }
+    void bypassComp(bool on) { compOff = on; }
+    void bypassVerb(bool on) { verbOff = on; }
+    bool compBypassed() const { return compOff.load(); }
+    bool verbBypassed() const { return verbOff.load(); }
+    void setSpace(float value) { space = juce::jlimit(-1.0f, 1.0f, value); }
+    float spaceOverride() const { return space.load(); }
+    float getSpace() const { const float v = space.load(); return v < 0 ? getReverbRoomSize() : v; }
 
     void setGainDb(float newGainDb);
     void setLowGainDb(float newGainDb);
@@ -85,7 +99,11 @@ private:
     void updateHighShelf(float currentGainDb);
     void updateCompressor(float currentAmount);
     void updateReverb(float currentWet);
-    void updateReverbCharacter();
+    std::atomic<float> space{-1}, attackMs{10}, reductionDb{0};
+    std::atomic<bool> legacy{false}, compOff{false}, verbOff{false};
+    juce::SmoothedValue<float> roomRamp, dampingRamp;
+    int reverbDrain = 0;
+    float lastAttack = -1, lastRelease = -1;
 
     enum
     {
@@ -116,15 +134,15 @@ private:
     double sampleRate = 44100.0;
 
     // Authoritative "what the user asked for" values (reported by getters, persisted on save).
-    float gainDb = 0.0f;
-    float lowGainDb = 0.0f;
-    float midGainDb = 0.0f;
-    float highGainDb = 0.0f;
-    float compressionAmount = 0.0f;
-    float panValue = 0.0f;
-    float reverbMix = 0.0f;
-    float reverbRoomSize = 0.5f;
-    float reverbDamping = 0.4f;
+    std::atomic<float> gainDb{0.0f};
+    std::atomic<float> lowGainDb{0.0f};
+    std::atomic<float> midGainDb{0.0f};
+    std::atomic<float> highGainDb{0.0f};
+    std::atomic<float> compressionAmount{0.0f};
+    std::atomic<float> panValue{0.0f};
+    std::atomic<float> reverbMix{0.0f};
+    std::atomic<float> reverbRoomSize{0.5f};
+    std::atomic<float> reverbDamping{0.4f};
 
     // Block-rate ramps toward the values above, applied to the DSP in process().
     juce::SmoothedValue<float> smoothedLowGainDb, smoothedMidGainDb, smoothedHighGainDb, smoothedCompressionAmount,

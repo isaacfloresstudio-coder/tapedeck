@@ -80,17 +80,31 @@ public:
             auto& m = track->getMixer();
             m.setLowGainDb(0.0f); m.setMidGainDb(0.0f); m.setHighGainDb(0.0f);
             m.setCompressionAmount(0.0f); m.setReverbMix(0.0f); m.setLowCut(false);
+            m.setAttack(10); m.setSpace(-1); m.bypassComp(false); m.bypassVerb(false);
             sync(true);
         };
         addAndMakeVisible(resetButton);
+        for (auto* b : {&compButton, &verbButton})
+        {
+            b->setClickingTogglesState(true);
+            b->setColour(juce::TextButton::buttonOnColourId, Theme::goldLight);
+            b->setColour(juce::TextButton::textColourOnId, Theme::ink);
+            addAndMakeVisible(b);
+        }
+        compButton.onClick = [this] { if (track) track->getMixer().bypassComp(compButton.getToggleState()); };
+        verbButton.onClick = [this] { if (track) track->getMixer().bypassVerb(verbButton.getToggleState()); };
 
         setupEq(low, "LOW", "80 HZ", [this](double v) { if (track) track->getMixer().setLowGainDb((float) v); });
         setupEq(mid, "MID", "1 KHZ", [this](double v) { if (track) track->getMixer().setMidGainDb((float) v); });
         setupEq(high, "HIGH", "12 KHZ", [this](double v) { if (track) track->getMixer().setHighGainDb((float) v); });
         setupBar(comp, "COMP", true, 0.0, 1.0, 0.01, 0.0, Pixel::percentText, [this](double v) { if (track) track->getMixer().setCompressionAmount((float) v); });
-        setupBar(reverb, "REVERB", true, 0.0, 1.0, 0.01, 0.0, Pixel::percentText, [this](double v) { if (track) track->getMixer().setReverbMix((float) v); });
+        setupBar(attack, "ATTACK", true, 1, 100, 1, 10, [](double v) { return juce::String((int) v) + " ms"; },
+                 [this](double v) { if (track) track->getMixer().setAttack((float) v); });
+        attack.setSkewFactorFromMidPoint(10);
+        setupBar(space, "SPACE", true, 0, 1, 0.01, 0.5, Pixel::percentText, [this](double v) { if (track) track->getMixer().setSpace((float) v); });
+        setupBar(reverb, "MIX", true, 0.0, 1.0, 0.01, 0.0, Pixel::percentText, [this](double v) { if (track) track->getMixer().setReverbMix((float) v); });
         setupBar(pan, "PAN", true, -1.0, 1.0, 1.0 / Pixel::panSteps, 0.0, Pixel::panText, [this](double v) { if (track) track->getMixer().setPan((float) v); });
-        setupBar(volume, "VOLUME", false, -60.0, 6.0, 0.1, 0.0,
+        setupBar(volume, "VOLUME", false, -60.0, 18.0, 0.1, 0.0,
                  [](double db) { return db <= -59.95 ? juce::String("-INF") : (db >= 0.05 ? "+" : "") + juce::String(db, 1) + " DB"; },
                  [this](double v) { if (track) track->getMixer().setGainDb((float) v); });
         volume.setSkewFactorFromMidPoint(-12.0);
@@ -113,7 +127,7 @@ public:
 
     ~TrackPage() override
     {
-        for (auto* s : {&low, &mid, &high, &comp, &reverb, &pan, &volume})
+        for (auto* s : {&low, &mid, &high, &comp, &reverb, &attack, &space, &pan, &volume})
             s->setLookAndFeel(nullptr);
     }
 
@@ -142,6 +156,14 @@ public:
         // Cards.
         Pixel::frame(g, eqCard, Theme::paper);
         Pixel::frame(g, fxCard, Theme::paper);
+        if (track)
+        {
+            auto meter = comp.getBounds().translated(0, comp.getHeight()).withHeight(4);
+            g.setColour(Theme::borderCard);
+            g.fillRect(meter);
+            g.setColour(Theme::rec);
+            g.fillRect(meter.withWidth(juce::roundToInt(meter.getWidth() * juce::jmin(1.0f, track->getMixer().getReduction() / 20))));
+        }
         g.setColour(Theme::inkHeading);
         g.setFont(Pixel::displayFont(16.0f));
         g.drawText("EQ", eqCard.reduced(14, 12).removeFromTop(20), juce::Justification::centredLeft, false);
@@ -227,10 +249,20 @@ public:
         fxCard = area.removeFromBottom(3 * 62 + 24 + 52);
         {
             auto f = fxCard.reduced(18, 14);
-            comp.setBounds(f.removeFromTop(56)); f.removeFromTop(6);
-            reverb.setBounds(f.removeFromTop(56)); f.removeFromTop(6);
+            auto pair = [&f](juce::Component& a, juce::Component& b)
+            {
+                auto row = f.removeFromTop(56);
+                a.setBounds(row.removeFromLeft(row.getWidth()/2 - 4));
+                b.setBounds(row.withTrimmedLeft(8));
+                f.removeFromTop(6);
+            };
+            pair(comp, attack);
+            pair(reverb, space);
             pan.setBounds(f.removeFromTop(56)); f.removeFromTop(8);
-            resetButton.setBounds(f.removeFromTop(40).removeFromRight(130));
+            const int w = f.getWidth()/3;
+            compButton.setBounds(f.removeFromLeft(w).reduced(3, 0));
+            verbButton.setBounds(f.removeFromLeft(w).reduced(3, 0));
+            resetButton.setBounds(f.reduced(3, 0));
         }
         area.removeFromBottom(10);
 
@@ -265,7 +297,8 @@ private:
     juce::TextButton prevButton, nextButton, armButton, muteButton, soloButton, lowCutButton, resetButton;
     juce::TextButton rtzButton, playButton, stopButton, recButton;
     juce::ComboBox inputCombo;
-    juce::Slider low, mid, high, comp, reverb, pan, volume;
+    juce::Slider low, mid, high, comp, reverb, attack, space, pan, volume;
+    juce::TextButton compButton{"Skip comp"}, verbButton{"Skip verb"};
     juce::Rectangle<int> headerBounds, chipBounds, nameBounds, countBounds, eqCard, fxCard, meterBounds, transportBounds, lcdBounds;
 
     void showTrack(int newIndex)
@@ -307,6 +340,9 @@ private:
                 s.setValue(v, juce::dontSendNotification);
         };
         set(low, m.getLowGainDb()); set(mid, m.getMidGainDb()); set(high, m.getHighGainDb());
+        set(attack, m.getAttack()); set(space, m.getSpace());
+        compButton.setToggleState(m.compBypassed(), juce::dontSendNotification);
+        verbButton.setToggleState(m.verbBypassed(), juce::dontSendNotification);
         set(comp, m.getCompressionAmount()); set(reverb, m.getReverbMix()); set(pan, m.getPan()); set(volume, m.getGainDb());
         lowCutButton.setToggleState(m.isLowCutOn(), juce::dontSendNotification);
         armButton.setToggleState(track->isArmed(), juce::dontSendNotification);
@@ -326,5 +362,6 @@ private:
         repaint(lcdBounds);
         repaint(meterBounds.expanded(2));
         repaint(eqCard);
+        repaint(comp.getBounds().translated(0, comp.getHeight()).withHeight(4));
     }
 };

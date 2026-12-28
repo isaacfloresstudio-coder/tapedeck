@@ -16,8 +16,9 @@
 #include "FxPanel.h"
 #include <cmath>
 
-MainComponent::MainComponent()
+MainComponent::MainComponent(bool offlineTest)
 {
+    uiTestMode = offlineTest;
     juce::LookAndFeel::setDefaultLookAndFeel(&ConsoleLookAndFeel::getInstance());
 
     auto documents = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
@@ -98,7 +99,7 @@ MainComponent::MainComponent()
     playButton.setTooltip("Play from the marker / stop back at the marker (Space)");
     playButton.onClick = [this]
     {
-        if (engine.isPlaying())
+        if (engine.isRecording() || engine.isPlaying())
             pauseClicked();
         else
             playClicked();
@@ -314,6 +315,7 @@ MainComponent::MainComponent()
     mixerViewport.setViewedComponent(&mixerHolder, false);
     mixerViewport.setScrollBarsShown(false, true);
     mixerDrawer.addAndMakeVisible(mixerViewport);
+    masterMixerComponent.fxButton.onClick = [this] { showFxForTrack(-1, masterMixerComponent); };
     mixerDrawer.addAndMakeVisible(masterMixerComponent);
     addChildComponent(mixerDrawer);
 
@@ -324,6 +326,7 @@ MainComponent::MainComponent()
         engine.addTrack("Track " + juce::String(++trackCounter));
     rebuildTrackList();
 
+    if (offlineTest) return;
     loadSettings();
     persistedState = currentStateJson();
 
@@ -915,6 +918,86 @@ void MainComponent::pinStrips(int viewY)
     tracksStrip.setBounds(0, viewY, headerWidth, TimelineComponent::rulerHeight);
     tracksStrip.toFront(false);
     timeline.setRulerTop(viewY);
+}
+
+// Offline regression path. Never opens the audio device, real libraries or settings.
+juce::String MainComponent::mixSelfTest(const juce::File& folder)
+{
+    if (!uiTestMode || folder.exists() || folder.createDirectory().failed()) return "Need a fresh test folder";
+    auto* track = engine.getTrack(0);
+    track->setArmed(true);
+    track->setInputChannel(0);
+    juce::AudioBuffer<float> input(1, 512), output(2, 512);
+    for (int i = 0; i < 512; ++i)
+        input.setSample(0, i, 0.25f * std::sin(i * juce::MathConstants<float>::twoPi / 32));
+    auto pump = [&](int blocks)
+    {
+        for (int i = 0; i < blocks; ++i)
+            engine.audioDeviceIOCallbackWithContext(input.getArrayOfReadPointers(), 1, output.getArrayOfWritePointers(), 2, 512, {});
+    };
+    auto space = [this] { handleKey(juce::KeyPress(juce::KeyPress::spaceKey)); };
+    engine.startRecording(folder, 1);
+    pump(3);
+    space();
+    if (engine.isRecording() || track->getNumClips()) return "Count-in stop failed";
+    engine.startRecording(folder, 0);
+    pump(150);
+    if (track->capturePeak(0.75) < 0.24f) return "Live capture failed";
+    space();
+    if (engine.isRecording() || engine.isPlaying() || track->getNumClips() != 1) return "Space did not commit";
+    if (timeline.getNumChildComponents() < 2) return "Timeline not rebuilt";
+    const auto count = track->getNumClips();
+    pump(4);
+    space();
+    pump(4);
+    space();
+    if (engine.isPlaying() || track->getNumClips() != count) return "Playback toggle failed";
+    track->isolateRange(0, {0.125, 0.375});
+    if (track->getNumClips() != 3 || std::abs(track->getClip(0).length - 0.25) > 1.e-6) return "Region failed";
+    track->getClip(0).gainDb = 9;
+    track->getClip(0).fadeInSeconds = 0.02;
+    auto& m = track->getMixer();
+    m.setAttack(32);
+    m.setSpace(0.81f);
+    m.setReverbMix(0.4f);
+    m.setCompressionAmount(0.8f);
+    m.setGainDb(12);
+    timeline.rebuildClips();
+    showFxForTrack(0, *trackComponents.getFirst());
+    {
+        auto image = createComponentSnapshot(getLocalBounds());
+        auto stream = folder.getChildFile("fx.png").createOutputStream();
+        if (!stream || !juce::PNGImageFormat().writeImageToStream(image, *stream)) return "Snapshot failed";
+    }
+    closeFx();
+    const auto state = Project::captureState(engine, trackCounter, projectName);
+    m.setSpace(-1);
+    Project::restoreState(engine, trackCounter, projectName, state);
+    rebuildTrackList();
+    track = engine.getTrack(0);
+    auto& restored = track->getMixer();
+    if (restored.isLegacy() || restored.getAttack() != 32 || restored.getSpace() != 0.81f
+        || track->getClip(0).gainDb != 9 || track->getClip(0).fadeInSeconds != 0.02) return "Round trip failed";
+    for (const int bits : {16, 24})
+    {
+        const auto file = folder.getChildFile(juce::String(bits) + ".wav");
+        if (!engine.exportToFile(file, 0, 1, bits, 2)) return "Render failed";
+        juce::WavAudioFormat wav;
+        auto checkStream = file.createInputStream();
+        if (!checkStream) return "Missing render";
+        std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(checkStream.release(), true));
+        if (!reader || (int) reader->bitsPerSample != bits || reader->lengthInSamples != 132300) return "WAV format failed";
+        juce::AudioBuffer<float> audio(2, 132300);
+        if (!reader->read(&audio, 0, 132300, 0, true, true) || audio.getMagnitude(44100, 22050) < 0.00001f
+            || audio.getMagnitude(0, 132300) > 0.967f) return "Tail or ceiling failed";
+    }
+    // A missing routing flag denotes an older project.
+    auto master = state.getProperty("master", {});
+    if (auto* obj = master.getDynamicObject()) obj->removeProperty("legacyFader");
+    Project::restoreState(engine, trackCounter, projectName, state);
+    rebuildTrackList();
+    if (!engine.getMasterChannel().isLegacy()) return "Legacy routing failed";
+    return "PASS";
 }
 
 void MainComponent::applyUiFlags(const juce::StringArray& args)
@@ -2187,13 +2270,13 @@ void MainComponent::closeFx()
 
 void MainComponent::showFxForTrack(int trackIndex, juce::Component& anchor)
 {
-    auto* track = engine.getTrack(trackIndex);
+    auto* track = trackIndex == -1 ? nullptr : engine.getTrack(trackIndex);
     const bool wasOpenForThisTrack = fxPopover != nullptr && fxTrackIndex == trackIndex;
     closeFx();
-    if (track == nullptr || wasOpenForThisTrack) // FX button toggles its own popover
+    if ((track == nullptr && trackIndex != -1) || wasOpenForThisTrack) // FX button toggles its own popover
         return;
 
-    auto panel = std::make_unique<FxPanel>(track->getMixer(), track->getName());
+    auto panel = std::make_unique<FxPanel>(track ? track->getMixer() : engine.getMasterChannel(), track ? track->getName() : juce::String("Master"));
     panel->onClose = [this] { juce::MessageManager::callAsync([sp = juce::Component::SafePointer<MainComponent>(this)] { if (sp != nullptr) sp->closeFx(); }); };
 
     // Anchor just right of the header column, level with the FX button, kept on screen.
@@ -2255,6 +2338,11 @@ void MainComponent::playClicked()
 
 void MainComponent::pauseClicked()
 {
+    if (engine.isRecording())
+    {
+        stopClicked();
+        return;
+    }
     // Halts playback and sends the playhead back to the marker, so Play repeats the same spot.
     engine.stopPlayback();
     engine.returnToMarker();
@@ -2485,7 +2573,7 @@ bool MainComponent::handleKey(const juce::KeyPress& key)
 
     if (key == juce::KeyPress::spaceKey)
     {
-        if (engine.isPlaying())
+        if (engine.isRecording() || engine.isPlaying())
             pauseClicked();
         else
             playClicked();
@@ -2494,7 +2582,7 @@ bool MainComponent::handleKey(const juce::KeyPress& key)
 
     if (key == juce::KeyPress::escapeKey)
     {
-        if (fxPopover != nullptr)
+        if (fxPopover != nullptr && !engine.isRecording())
             closeFx();
         else
             stopClicked();
@@ -3055,6 +3143,7 @@ void MainComponent::newProjectClicked()
         engine.stopRecording();
         engine.stopPlayback();
         engine.clearAllTracks();
+        engine.getMasterChannel().resetMix();
         engine.getMusicalTime() = MusicalTime{};
         trackCounter = 0;
 
@@ -3174,11 +3263,11 @@ void MainComponent::splitAtPlayhead()
     if (engine.isRecording())
         return;
 
-    // Grid-rigid: the cut lands on the nearest beat to the playhead, on every track with a clip
+    // Free or beat-snapped, on every track with a clip
     // there. The halves share the same audio, so the edit costs no disk space, and each half
     // crossfades into the other's audio - playing them back sounds exactly like before the cut.
     const auto& mt = engine.getMusicalTime();
-    const double at = mt.snapToBeat(engine.getPlayheadSeconds());
+    const double at = timeline.snapSeconds(engine.getPlayheadSeconds());
 
     bool anyToSplit = false;
     for (int t = 0; t < engine.getNumTracks() && !anyToSplit; ++t)
@@ -3490,6 +3579,10 @@ void MainComponent::exportClicked()
                                         juce::MessageBoxIconType::NoIcon);
     alert->addTextEditor("start", juce::String(exportStartMeasure), "From bar:");
     alert->addTextEditor("end", juce::String(exportEndMeasure), "To bar:");
+    alert->addComboBox("bits", {"24-bit WAV", "16-bit WAV"}, "Resolution:");
+    alert->getComboBoxComponent("bits")->setSelectedItemIndex(exportBits == 24 ? 0 : 1);
+    alert->addComboBox("tail", {"Exact range", "+2 seconds", "+5 seconds", "+10 seconds"}, "Reverb tail:");
+    alert->getComboBoxComponent("tail")->setSelectedItemIndex(exportTail);
     alert->getTextEditor("start")->setInputRestrictions(6, "0123456789");
     alert->getTextEditor("end")->setInputRestrictions(6, "0123456789");
     alert->addButton("Export...", 1, juce::KeyPress(juce::KeyPress::returnKey));
@@ -3502,6 +3595,8 @@ void MainComponent::exportClicked()
         if (result != 1)
             return;
 
+        exportBits = ownedAlert->getComboBoxComponent("bits")->getSelectedItemIndex() == 0 ? 24 : 16;
+        exportTail = juce::jlimit(0, 3, ownedAlert->getComboBoxComponent("tail")->getSelectedItemIndex());
         exportStartMeasure = juce::jmax(1, ownedAlert->getTextEditorContents("start").getIntValue());
         exportEndMeasure = juce::jmax(1, ownedAlert->getTextEditorContents("end").getIntValue());
 
@@ -3664,9 +3759,10 @@ void MainComponent::renderExport(const juce::File& file, double start, double en
     // could in principle run after this component is gone.
     juce::Component::SafePointer<MainComponent> safeThis(this);
 
-    exportThreadPool.addJob([this, safeThis, file, start, end, shareWhenDone]
+    constexpr double tails[] = {0, 2, 5, 10};
+    exportThreadPool.addJob([this, safeThis, file, start, end, shareWhenDone, bits = exportBits, tail = tails[exportTail]]
     {
-        const bool ok = engine.exportToFile(file, start, end);
+        const bool ok = engine.exportToFile(file, start, end, bits, tail);
 
         juce::MessageManager::callAsync([safeThis, ok, file, shareWhenDone]
         {
@@ -3705,7 +3801,7 @@ void MainComponent::updateTrackPage(bool rebuild)
         juce::MessageManager::callAsync([sp, i] { if (sp) { sp->pageTrackIndex = i; sp->updateTrackPage(true); } });
     };
     trackPage->onRtz = [sp] { if (sp) sp->returnToStartClicked(); };
-    trackPage->onPlayPause = [sp] { if (sp) { if (sp->engine.isPlaying()) sp->pauseClicked(); else sp->playClicked(); } };
+    trackPage->onPlayPause = [sp] { if (sp) { if (sp->engine.isRecording() || sp->engine.isPlaying()) sp->pauseClicked(); else sp->playClicked(); } };
     trackPage->onStop = [sp] { if (sp) sp->stopClicked(); };
     trackPage->onRecord = [sp] { if (sp) sp->recordClicked(); };
     trackPage->getCounterText = [sp]
@@ -3753,6 +3849,7 @@ void MainComponent::rebuildTrackList()
         header->onFx = [this, i](juce::Component& anchor) { showFxForTrack(i, anchor); };
 
         auto* strip = mixerComponents.add(new MixerChannelComponent(track->getMixer(), track->getName(), Theme::trackColour(i)));
+        strip->fxButton.onClick = [this, i, strip] { showFxForTrack(i, *strip); };
         mixerHolder.addAndMakeVisible(strip);
     }
 

@@ -15,6 +15,7 @@ class MixerChannelComponent : public juce::Component, private juce::Timer
 public:
     MixerChannelComponent(MixerChannel& channelToControl, juce::String channelName, juce::Colour chipColour, bool isMaster = false);
 
+    juce::TextButton fxButton{"FX"};
     void resized() override;
     void paint(juce::Graphics& g) override;
 

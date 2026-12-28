@@ -12,6 +12,17 @@ public:
 
     void initialise(const juce::String&) override
     {
+        for (const auto& arg : getCommandLineParameterArray())
+            if (arg.startsWith("--ui-mix-selftest="))
+            {
+                const juce::File folder(arg.fromFirstOccurrenceOf("=", false, false).unquoted());
+                auto app = std::make_unique<MainComponent>(true);
+                const auto result = app->mixSelfTest(folder);
+                std::fprintf(stdout, "MIX_SELFTEST %s\n", result.toRawUTF8());
+                setApplicationReturnValue(result == "PASS" ? 0 : 1);
+                quit();
+                return;
+            }
         // --ui-audio-probe=<report.txt>[|<device filter>]: measure the driver modes, then quit (no window).
         for (auto& arg : getCommandLineParameterArray())
             if (arg.startsWith("--ui-audio-probe="))

@@ -6,9 +6,10 @@
 MixerChannelComponent::MixerChannelComponent(MixerChannel& channelToControl, juce::String channelName, juce::Colour chipColour, bool isMaster)
     : channel(channelToControl), name(channelName.toUpperCase()), chip(chipColour), master(isMaster)
 {
+    addAndMakeVisible(fxButton);
     gainSlider.setSliderStyle(juce::Slider::LinearVertical);
     gainSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    gainSlider.setRange(-60.0, 6.0, 0.1);
+    gainSlider.setRange(-60.0, master ? 6.0 : 18.0, 0.1);
     gainSlider.setSkewFactorFromMidPoint(-12.0);
     gainSlider.setDoubleClickReturnValue(true, 0.0);
     gainSlider.setTooltip("Gain (double-click for 0 dB)");
@@ -28,7 +29,7 @@ MixerChannelComponent::MixerChannelComponent(MixerChannel& channelToControl, juc
     gainValueLabel.setTooltip("Click to type a gain in dB");
     gainValueLabel.onTextChange = [this]
     {
-        const double newValue = juce::jlimit(-60.0, 6.0, gainValueLabel.getText().getDoubleValue());
+        const double newValue = juce::jlimit(-60.0, master ? 6.0 : 18.0, gainValueLabel.getText().getDoubleValue());
         gainSlider.setValue(newValue, juce::sendNotification);
     };
     addAndMakeVisible(gainValueLabel);
@@ -114,7 +115,7 @@ void MixerChannelComponent::paint(juce::Graphics& g)
     Pixel::box(g, {band.getX() + 5, band.getY() + 5, 10, 10}, chip);
     g.setColour(Theme::textOnWood);
     g.setFont(Pixel::uiFont(10.0f));
-    g.drawText(name, band.withTrimmedLeft(20).reduced(2, 0), juce::Justification::centredLeft, true);
+    g.drawText(name, band.withTrimmedLeft(20).withTrimmedRight(32).reduced(2, 0), juce::Justification::centredLeft, true);
 
     // EQ: value above each bar, band name below.
     for (auto* s : {&lowKnob, &midKnob, &highKnob})
@@ -136,6 +137,7 @@ void MixerChannelComponent::paint(juce::Graphics& g)
 void MixerChannelComponent::resized()
 {
     // Left column (74 wide): EQ bars, then COMP / REV / PAN bars. Right: gain fader + meter.
+    fxButton.setBounds(getWidth() - 34, 2, 31, 20);
     const int col1 = 6, colW = 74;
     const int eqTop = 42, eqH = 56;
     lowKnob.setBounds(col1 + 2, eqTop, 18, eqH);

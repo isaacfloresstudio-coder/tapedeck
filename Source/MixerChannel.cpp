@@ -8,7 +8,8 @@ void MixerChannel::prepare(const juce::dsp::ProcessSpec& spec)
     // SmoothedValue::reset() takes a rate in steps/second; getNextValue() is called once per
     // process() block below, so pass "blocks per second" rather than the sample rate to make
     // the ramp actually take smoothingTimeSeconds of wall-clock time.
-    const double blockRate = spec.sampleRate / (double) juce::jmax<juce::uint32>(1, spec.maximumBlockSize);
+    const double blockRate = juce::jmax(1.0 / smoothingTimeSeconds,
+        spec.sampleRate / (double) juce::jmax<juce::uint32>(1, spec.maximumBlockSize));
 
     smoothedLowGainDb.reset(blockRate, smoothingTimeSeconds);
     smoothedMidGainDb.reset(blockRate, smoothingTimeSeconds);
@@ -20,31 +21,49 @@ void MixerChannel::prepare(const juce::dsp::ProcessSpec& spec)
     smoothedLowGainDb.setCurrentAndTargetValue(lowGainDb);
     smoothedMidGainDb.setCurrentAndTargetValue(midGainDb);
     smoothedHighGainDb.setCurrentAndTargetValue(highGainDb);
-    smoothedCompressionAmount.setCurrentAndTargetValue(compressionAmount);
+    const float amount = compBypassed() ? 0.0f : getCompressionAmount();
+    smoothedCompressionAmount.setCurrentAndTargetValue(amount);
+    roomRamp.reset(blockRate, smoothingTimeSeconds);
+    dampingRamp.reset(blockRate, smoothingTimeSeconds);
+    roomRamp.setCurrentAndTargetValue(getSpace());
+    dampingRamp.setCurrentAndTargetValue(spaceOverride() < 0 ? getReverbDamping() : 0.65f - 0.5f * getSpace());
+    lastAttack = lastRelease = -1;
+    reductionDb = 0;
+    reverbDrain = 0;
     smoothedPan.setCurrentAndTargetValue(panValue);
-    smoothedReverbMix.setCurrentAndTargetValue(reverbMix);
+    smoothedReverbMix.setCurrentAndTargetValue(verbBypassed() ? 0.0f : getReverbMix());
 
     updateLowShelf(lowGainDb);
     updateMidPeak(midGainDb);
     updateHighShelf(highGainDb);
-    updateReverb(reverbMix);
+    updateReverb(smoothedReverbMix.getCurrentValue());
 
     chain.get<compressorIndex>().setAttack(compressorAttackMs);
     chain.get<compressorIndex>().setRelease(compressorReleaseMs);
-    updateCompressor(compressionAmount);
+    updateCompressor(amount);
 
     chain.get<gainIndex>().setRampDurationSeconds(smoothingTimeSeconds);
     chain.get<gainIndex>().setGainDecibels(gainDb);
     *chain.get<lowCutIndex>().state = juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass(sampleRate, lowCutHz, 0.707f);
     chain.get<makeupIndex>().setRampDurationSeconds(smoothingTimeSeconds);
-    chain.get<makeupIndex>().setGainDecibels(makeupGainDb(compressionAmount));
+    chain.get<makeupIndex>().setGainDecibels(makeupGainDb(amount));
     limiterGain = 1.0f;
     limiterReleaseCoeff = (float) std::exp(-1.0 / (0.080 * spec.sampleRate));
     chain.get<pannerIndex>().setPan(panValue);
+    chain.reset();
 }
 
 void MixerChannel::process(juce::AudioBuffer<float>& buffer)
 {
+    chain.get<gainIndex>().setGainDecibels(getGainDb());
+    smoothedLowGainDb.setTargetValue(getLowGainDb());
+    smoothedMidGainDb.setTargetValue(getMidGainDb());
+    smoothedHighGainDb.setTargetValue(getHighGainDb());
+    smoothedPan.setTargetValue(getPan());
+    smoothedCompressionAmount.setTargetValue(compBypassed() ? 0.0f : getCompressionAmount());
+    smoothedReverbMix.setTargetValue(verbBypassed() ? 0.0f : getReverbMix());
+    roomRamp.setTargetValue(getSpace());
+    dampingRamp.setTargetValue(spaceOverride() < 0 ? getReverbDamping() : 0.65f - 0.5f * getSpace());
     if (smoothedLowGainDb.isSmoothing())
         updateLowShelf(smoothedLowGainDb.getNextValue());
 
@@ -55,19 +74,69 @@ void MixerChannel::process(juce::AudioBuffer<float>& buffer)
         updateHighShelf(smoothedHighGainDb.getNextValue());
 
     if (smoothedCompressionAmount.isSmoothing())
+    {
         updateCompressor(smoothedCompressionAmount.getNextValue());
+        if (smoothedCompressionAmount.getCurrentValue() == 0)
+            chain.get<compressorIndex>().reset();
+    }
 
     if (smoothedPan.isSmoothing())
         chain.get<pannerIndex>().setPan(smoothedPan.getNextValue());
 
-    if (smoothedReverbMix.isSmoothing())
+    if (smoothedReverbMix.isSmoothing() || roomRamp.isSmoothing() || dampingRamp.isSmoothing())
+    {
+        roomRamp.getNextValue();
+        dampingRamp.getNextValue();
         updateReverb(smoothedReverbMix.getNextValue());
-
-    chain.setBypassed<lowCutIndex>(!lowCut.load());
+    }
 
     juce::dsp::AudioBlock<float> block(buffer);
     juce::dsp::ProcessContextReplacing<float> context(block);
-    chain.process(context);
+    const bool old = isLegacy();
+    if (old) chain.get<gainIndex>().process(context);
+    if (lowCut.load()) chain.get<lowCutIndex>().process(context);
+    chain.get<lowShelfIndex>().process(context);
+    chain.get<midPeakIndex>().process(context);
+    chain.get<highShelfIndex>().process(context);
+
+    // Meter the actual attenuation before makeup, including short transients.
+    auto& comp = chain.get<compressorIndex>();
+    float reduction = 0;
+    if (smoothedCompressionAmount.getCurrentValue() > 0)
+    {
+        const float attack = getAttack();
+        const float release = old ? compressorReleaseMs : 70.0f + 6.0f * juce::jmin(24.0f, reductionDb.load());
+        if (attack != lastAttack) comp.setAttack(lastAttack = attack);
+        if (release != lastRelease) comp.setRelease(lastRelease = release);
+        float minRatio = 1;
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        {
+            auto* data = buffer.getWritePointer(ch);
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+            {
+                const float x = data[i];
+                data[i] = comp.processSample(ch, x);
+                if (std::abs(x) > 1.e-6f) minRatio = juce::jmin(minRatio, std::abs(data[i] / x));
+            }
+        }
+        reduction = -juce::Decibels::gainToDecibels(minRatio);
+    }
+    reductionDb = juce::jmax(reduction, reductionDb.load() - (float) (30 * buffer.getNumSamples() / sampleRate));
+    chain.get<makeupIndex>().process(context);
+    if (old) chain.get<pannerIndex>().process(context);
+    if (smoothedReverbMix.getCurrentValue() > 0 || old)
+        reverbDrain = (int) (sampleRate * 0.1);
+    if (reverbDrain > 0)
+    {
+        chain.get<reverbIndex>().process(context);
+        reverbDrain -= buffer.getNumSamples();
+        if (reverbDrain <= 0 && !old) chain.get<reverbIndex>().reset();
+    }
+    if (!old)
+    {
+        chain.get<pannerIndex>().process(context);
+        chain.get<gainIndex>().process(context);
+    }
 
     if (limiterOn.load())
         applyLimiter(buffer);
@@ -114,55 +183,46 @@ void MixerChannel::reset()
 void MixerChannel::setGainDb(float newGainDb)
 {
     gainDb = newGainDb;
-    chain.get<gainIndex>().setGainDecibels(gainDb);
 }
 
 void MixerChannel::setLowGainDb(float newGainDb)
 {
     lowGainDb = newGainDb;
-    smoothedLowGainDb.setTargetValue(newGainDb);
 }
 
 void MixerChannel::setMidGainDb(float newGainDb)
 {
     midGainDb = newGainDb;
-    smoothedMidGainDb.setTargetValue(newGainDb);
 }
 
 void MixerChannel::setHighGainDb(float newGainDb)
 {
     highGainDb = newGainDb;
-    smoothedHighGainDb.setTargetValue(newGainDb);
 }
 
 void MixerChannel::setCompressionAmount(float amount0to1)
 {
     compressionAmount = juce::jlimit(0.0f, 1.0f, amount0to1);
-    smoothedCompressionAmount.setTargetValue(compressionAmount);
 }
 
 void MixerChannel::setPan(float newPan)
 {
     panValue = juce::jlimit(-1.0f, 1.0f, newPan);
-    smoothedPan.setTargetValue(panValue);
 }
 
 void MixerChannel::setReverbMix(float wet0to1)
 {
     reverbMix = juce::jlimit(0.0f, 1.0f, wet0to1);
-    smoothedReverbMix.setTargetValue(reverbMix);
 }
 
 void MixerChannel::setReverbRoomSize(float newRoomSize0to1)
 {
     reverbRoomSize = juce::jlimit(0.0f, 1.0f, newRoomSize0to1);
-    updateReverbCharacter();
 }
 
 void MixerChannel::setReverbDamping(float newDamping0to1)
 {
     reverbDamping = juce::jlimit(0.0f, 1.0f, newDamping0to1);
-    updateReverbCharacter();
 }
 
 void MixerChannel::updateLowShelf(float currentGainDb)
@@ -199,8 +259,8 @@ void MixerChannel::updateCompressor(float currentAmount)
 void MixerChannel::updateReverb(float currentWet)
 {
     juce::dsp::Reverb::Parameters params;
-    params.roomSize = reverbRoomSize;
-    params.damping = reverbDamping;
+    params.roomSize = roomRamp.getCurrentValue();
+    params.damping = dampingRamp.getCurrentValue();
     params.wetLevel = currentWet;
     // juce::Reverb internally multiplies dryLevel by 2 (its dryScaleFactor), so passing
     // (1 - wet) made every channel +6 dB louder at a 0 reverb send - track + master compounded
@@ -210,11 +270,4 @@ void MixerChannel::updateReverb(float currentWet)
     params.freezeMode = 0.0f;
 
     chain.get<reverbIndex>().setParameters(params);
-}
-
-void MixerChannel::updateReverbCharacter()
-{
-    // Room size/damping change rarely (via Settings, not a live knob drag), so unlike the mix
-    // smoothing above this just applies immediately - a small jump here is fine.
-    updateReverb(smoothedReverbMix.getCurrentValue());
 }

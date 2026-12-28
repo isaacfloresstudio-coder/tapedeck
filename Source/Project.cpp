@@ -10,6 +10,11 @@ namespace
         obj->setProperty("midGainDb", mixer.getMidGainDb());
         obj->setProperty("highGainDb", mixer.getHighGainDb());
         obj->setProperty("compressionAmount", mixer.getCompressionAmount());
+        obj->setProperty("legacyFader", mixer.isLegacy());
+        obj->setProperty("attackMs", mixer.getAttack());
+        obj->setProperty("space", mixer.spaceOverride());
+        obj->setProperty("compBypass", mixer.compBypassed());
+        obj->setProperty("verbBypass", mixer.verbBypassed());
         obj->setProperty("pan", mixer.getPan());
         obj->setProperty("reverbMix", mixer.getReverbMix());
         if (mixer.isLowCutOn())
@@ -24,6 +29,11 @@ namespace
         mixer.setMidGainDb((float) (double) v.getProperty("midGainDb", 0.0));
         mixer.setHighGainDb((float) (double) v.getProperty("highGainDb", 0.0));
         mixer.setCompressionAmount((float) (double) v.getProperty("compressionAmount", 0.0));
+        mixer.setLegacy((bool) v.getProperty("legacyFader", true));
+        mixer.setAttack((float) (double) v.getProperty("attackMs", 10.0));
+        mixer.setSpace((float) (double) v.getProperty("space", -1.0));
+        mixer.bypassComp((bool) v.getProperty("compBypass", false));
+        mixer.bypassVerb((bool) v.getProperty("verbBypass", false));
         mixer.setPan((float) (double) v.getProperty("pan", 0.0));
         mixer.setReverbMix((float) (double) v.getProperty("reverbMix", 0.0));
         mixer.setLowCut((bool) v.getProperty("lowCut", false));
@@ -83,6 +93,8 @@ namespace
                 clipObj->setProperty("startTime", clip.startTime);
                 clipObj->setProperty("sourceOffset", clip.sourceOffset);
                 clipObj->setProperty("length", clip.length);
+                if (clip.fadeInSeconds > 0) clipObj->setProperty("fadeIn", clip.fadeInSeconds);
+                if (clip.fadeOutSeconds > 0) clipObj->setProperty("fadeOut", clip.fadeOutSeconds);
                 if (std::abs(clip.gainDb) > 0.001f)
                     clipObj->setProperty("gainDb", clip.gainDb);
                 if (clip.getNumTakes() > 1)
@@ -175,6 +187,8 @@ namespace
                         clip.source = sourceVar.isVoid() ? legacySource : sourceMap[(int) sourceVar];
                         if (clip.source < 0)
                             continue; // missing audio file
+                        clip.fadeInSeconds = juce::jlimit(0.0, 30.0, (double) c.getProperty("fadeIn", 0.0));
+                        clip.fadeOutSeconds = juce::jlimit(0.0, 30.0, (double) c.getProperty("fadeOut", 0.0));
                         clip.gainDb = (float) (double) c.getProperty("gainDb", 0.0);
                         clip.startTime = (double) c.getProperty("startTime", 0.0);
                         clip.sourceOffset = (double) c.getProperty("sourceOffset", 0.0);

@@ -15,6 +15,7 @@ struct Clip
     double length = -1.0;
     int source = -1;      // AudioPool index
     float gainDb = 0.0f;  // clip gain
+    double fadeInSeconds = 0, fadeOutSeconds = 0; // additional edge fades, inside the clip
 
     // Loop-recorded takes: alternative source offsets (same file, same length) for this one slot
     // on the timeline. Empty for an ordinary clip. Invariant while non-empty:
@@ -79,7 +80,11 @@ namespace ClipRender
     bool render(const juce::Array<Clip>& clips, Lookup&& lookup, juce::AudioBuffer<float>& dest, int destStart,
                 juce::AudioBuffer<float>& temp, double blockStart, int numSamples, double sampleRate)
     {
-        const double blockEnd = blockStart + numSamples / sampleRate;
+        // Quantise in the same absolute frame space as the exported regions. At 44.1 kHz
+        // a 5 ms handle is 220.5 frames. Rounding relative to each block can include
+        // a different last sample when the host changes the starting frame.
+        const auto firstFrame = (juce::int64) std::llround(blockStart * sampleRate);
+        const auto endFrame = firstFrame + numSamples;
         const double half = fadeSeconds * 0.5;
         bool any = false;
 
@@ -96,23 +101,23 @@ namespace ClipRender
             const double cs = clip.startTime, ce = cs + length;
             const double pre = juce::jlimit(0.0, half, clip.sourceOffset);
             const double post = juce::jlimit(0.0, half, sourceLength - (clip.sourceOffset + length));
-            const double r0 = juce::jmax(blockStart, cs - pre);
-            const double r1 = juce::jmin(blockEnd, ce + post);
-            if (r1 <= r0)
+            const auto start = (juce::int64) std::llround((cs - pre) * sampleRate);
+            const auto stop = (juce::int64) std::llround((ce + post) * sampleRate);
+            if (stop <= firstFrame || start >= endFrame)
                 continue;
-
-            const int s0 = juce::jlimit(0, numSamples, (int) std::llround((r0 - blockStart) * sampleRate));
-            const int s1 = juce::jlimit(0, numSamples, (int) std::llround((r1 - blockStart) * sampleRate));
+            const int s0 = (int) (juce::jmax(firstFrame, start) - firstFrame);
+            const int s1 = (int) (juce::jmin(endFrame, stop) - firstFrame);
             const int count = s1 - s0;
             if (count <= 0)
                 continue;
 
-            const double t0 = blockStart + s0 / sampleRate;
-            const auto filePos = (juce::int64) std::llround((clip.sourceOffset + (t0 - cs)) * sampleRate);
+            const double t0 = (double) (firstFrame + s0) / sampleRate;
+            const auto filePos = firstFrame + s0 + (juce::int64) std::llround((clip.sourceOffset - cs) * sampleRate);
             reader->read(&temp, 0, count, filePos, true, true);
 
             const float gain = juce::Decibels::decibelsToGain(clip.gainDb);
-            const bool flat = t0 >= cs + half && (blockStart + s1 / sampleRate) <= ce - half;
+            const bool flat = t0 >= cs + juce::jmax(half, clip.fadeInSeconds)
+                           && (double) (firstFrame + s1) / sampleRate <= ce - juce::jmax(half, clip.fadeOutSeconds);
             const int channels = juce::jmin(dest.getNumChannels(), temp.getNumChannels());
 
             if (flat)
@@ -128,7 +133,12 @@ namespace ClipRender
                     const double t = t0 + i / sampleRate;
                     const double gIn = juce::jlimit(0.0, 1.0, (t - (cs - pre)) / fadeIn);
                     const double gOut = juce::jlimit(0.0, 1.0, ((ce + post) - t) / fadeOut);
-                    const float g = gain * (float) juce::jmin(gIn, gOut);
+                    double envelope = juce::jmin(gIn, gOut);
+                    if (clip.fadeInSeconds > 0)
+                        envelope = juce::jmin(envelope, juce::jmax(0.0, (t - cs) / clip.fadeInSeconds));
+                    if (clip.fadeOutSeconds > 0)
+                        envelope = juce::jmin(envelope, juce::jmax(0.0, (ce - t) / clip.fadeOutSeconds));
+                    const float g = gain * (float) envelope;
                     for (int ch = 0; ch < channels; ++ch)
                         dest.addSample(ch, destStart + s0 + i, temp.getSample(ch, i) * g);
                 }

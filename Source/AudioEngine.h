@@ -119,6 +119,11 @@ public:
 
     // Live recording region for the timeline's in-progress drawing.
     double getRecordStartSeconds() const noexcept { return pendingRecordStartSeconds.load(std::memory_order_relaxed); }
+    double captureOffset() const noexcept
+    {
+        return getRecordStartSeconds() - recordWriteStartSeconds.load()
+             + (activeTakeRecording.load() ? loopWraps.load() * takeCycleSeconds : 0.0);
+    }
     bool isTakeRecording() const noexcept { return recording.load() && activeTakeRecording.load(); }
     double getTakeRecordEndSeconds() const noexcept { return takeRecordEnd; }
 
@@ -198,11 +203,11 @@ public:
     }
     void returnToMarker() noexcept { setPlayheadSeconds(markerSeconds); }
 
-    // Offline mixdown of [startSeconds, endSeconds) to a stereo 16-bit WAV file. Renders through
+    // Offline mixdown of [startSeconds, endSeconds) to a stereo 16/24-bit WAV with optional tail. Renders through
     // temporary readers/mixers (copies of each track's current parameters) rather than the live
     // per-track readers/mixers, so it can't race with the audio thread or disturb playback state.
-    // Runs synchronously on the calling (message) thread.
-    bool exportToFile(const juce::File& outputFile, double startSeconds, double endSeconds);
+    // Runs synchronously on the calling thread (export worker in the UI).
+    bool exportToFile(const juce::File& outputFile, double startSeconds, double endSeconds, int bits = 16, double tailSeconds = 0);
 
     // Imports an external audio file (dropped from Explorer, or picked via a file chooser) onto
     // targetTrackIndex at startAtSeconds. The file is copied into audioFolder once (and, if it
